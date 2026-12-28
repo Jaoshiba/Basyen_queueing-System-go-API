@@ -1,89 +1,82 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import TeamPanel from "./Team";
+import Admin from "./Admin";
 
-type View = { court: string[]; newQueue: string[]; oldQueue: string[]; champ: string; checkedIn: string[];
-  secondsLeft: Record<string, number>; votes: Record<string, number>; votesNeeded: number };
+type State = { court: string[]; newQueue: string[]; oldQueue: string[]; champ: string; checkedIn: string[];
+  arrived: Record<string, boolean>; secondsLeft: Record<string, number>; votes: Record<string, number>;
+  votesNeeded: number; names: Record<string, string>; banned: Record<string, boolean>;
+  resultVotes: Record<string, number>; resultVotesNeeded: number };
+type Me = { me: { id: number }; admin: boolean; team: { id: number; captainId: number; members: unknown[] } | null };
 
 export default function App() {
-  const [view, setView] = useState<View>();
-  const [name, setName] = useState("");
+  const [view, setView] = useState<State>();
+  const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState("");
-  const [voter, setVoter] = useState("");
 
   async function load() {
-    try {
-      const res = await fetch("/api/court");
-      if (!res.ok) throw new Error();
-      setView(await res.json());
-    } catch {
-      setError("เชื่อมต่อ server ไม่ได้");
-    }
+    const [court, user] = await Promise.all([fetch("/api/court"), fetch("/api/me")]);
+    if (court.ok) setView(await court.json());
+    setMe(user.ok ? await user.json() : null);
   }
 
-  // Polling for now; SSE replaces it later.
   useEffect(() => {
     load();
     const t = setInterval(load, 1000);
     return () => clearInterval(t);
   }, []);
 
-  async function send(path: string, team: string) {
-    const res = await fetch(`/api/${path}`, { method: "POST", body: JSON.stringify({ name: team, voter }) });
+  async function send(path: string, name = "") {
+    const res = await fetch(`/api/${path}`, { method: "POST", body: JSON.stringify({ name }) });
     setError(res.ok ? "" : await res.text());
     await load();
-    return res.ok;
   }
 
-  async function join(e: FormEvent) {
-    e.preventDefault();
-    if (await send("queue", name)) setName("");
-  }
-
+  const team = me?.team;
+  const mine = team ? String(team.id) : "";
+  const name = (id: string) => view?.names[id] ?? id;
+  const list = (ids?: string[]) => ids?.map(name).join(", ") || "-";
   const court = view?.court ?? [];
-  const canReport = court.length === 2 && view?.checkedIn.length === 2;
-
-  const teams = view
-    ? [...view.court, ...view.newQueue, ...view.oldQueue, view.champ].filter(Boolean)
-    : [];
+  const registered = view ? [...view.court, ...view.newQueue, ...view.oldQueue, view.champ] : [];
+  const playing = court.length === 2 && view?.checkedIn.length === 2;
 
   return (
     <main>
       <h1>Basyen Queue</h1>
       <TeamPanel />
       <hr />
-      <form onSubmit={join}>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="ชื่อทีม" />
-        <button disabled={!name.trim()}>เข้าคิว</button>
-      </form>
-      {error && <p role="alert">{error}</p>}
-      <h2>ในสนาม: {court.join(" vs ") || "ว่าง"}</h2>
-      <label>
-        โหวตในนามทีม{" "}
-        <select value={voter} onChange={(e) => setVoter(e.target.value)}>
-          <option value="">- เลือก -</option>
-          {teams.map((t) => <option key={t}>{t}</option>)}
-        </select>
-      </label>
-      {court.map((team) => (
-        <p key={team}>
-          {team}{" "}
-          {view?.checkedIn.includes(team) ? (
-            "✅ มาแล้ว "
-          ) : (
-            <button onClick={() => send("checkin", team)}>Check-in</button>
+      <p role="alert">{error}</p>
+      {team && team.captainId === me?.me.id && team.members.length === 3 && !registered.includes(mine) && (
+        <button onClick={() => send("queue")}>เข้าคิว</button>
+      )}
+      <h2>ในสนาม: {court.map(name).join(" vs ") || "ว่าง"}</h2>
+      {view && court.map((id) => (
+        <p key={id}>
+          {name(id)}{" "}
+          {view.checkedIn.includes(id) ? "✅ " : view.arrived[id] ? "รอทีมอื่นยืนยัน " : `เหลือ ${view.secondsLeft[id] ?? 0} วินาที `}
+          {id === mine && !view.checkedIn.includes(id) && !view.arrived[id] && (
+            <button onClick={() => send("arrive")}>เรามาถึงแล้ว</button>
           )}
-          {view && view.secondsLeft[team] > 0 && `เหลือ ${view.secondsLeft[team]} วินาที `}
-          {view && view.secondsLeft[team] === 0 && (
-            <button disabled={!voter || voter === team} onClick={() => send("skip", team)}>
-              vote ข้าม ({view.votes[team]}/{view.votesNeeded})
+          {id !== mine && registered.includes(mine) && view.arrived[id] && (
+            <button onClick={() => send("confirm", id)}>ยืนยันว่ามาแล้ว</button>
+          )}
+          {id !== mine && registered.includes(mine) && view.secondsLeft[id] === 0 && (
+            <button onClick={() => send("skip", id)}>vote ข้าม ({view.votes[id]}/{view.votesNeeded})</button>
+          )}
+          {playing && !court.includes(mine) && registered.includes(mine) && (
+            <button onClick={() => send("result-vote", id)}>
+              โหวตว่าแพ้ ({view.resultVotes[id] ?? 0}/{view.resultVotesNeeded})
             </button>
           )}
-          {canReport && <button onClick={() => send("result", team)}>เราแพ้</button>}
+          {id === mine && playing && <button onClick={() => send("lost")}>เราแพ้</button>}
         </p>
       ))}
-      <p>แชมป์พัก: {view?.champ || "-"}</p>
-      <p>New: {view?.newQueue.join(", ") || "-"}</p>
-      <p>Old: {view?.oldQueue.join(", ") || "-"}</p>
+      <p>แชมป์พัก: {view?.champ ? name(view.champ) : "-"}</p>
+      <p>New: {list(view?.newQueue)}</p>
+      <p>Old: {list(view?.oldQueue)}</p>
+      {view && me?.admin && (
+        <Admin court={court} queued={[...view.newQueue, ...view.oldQueue]}
+          banned={Object.keys(view.banned)} name={name} send={send} />
+      )}
     </main>
   );
 }

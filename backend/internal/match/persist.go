@@ -17,6 +17,10 @@ type saved struct {
 	Engine   json.RawMessage
 	Deadline map[string]time.Time
 	Votes    map[string]map[string]bool
+	Arrived  map[string]bool
+	Banned   map[string]bool
+	Day      string
+	Results  map[string]string
 }
 
 // Open returns a service that resumes from, and writes to, the store.
@@ -40,7 +44,7 @@ func (s *Service) encode() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(saved{engine, s.deadline, s.votes})
+	return json.Marshal(saved{engine, s.deadline, s.votes, s.arrived, s.banned, s.day, s.results})
 }
 
 func (s *Service) decode(data []byte) error {
@@ -56,6 +60,17 @@ func (s *Service) decode(data []byte) error {
 		return err
 	}
 	s.engine, s.deadline, s.votes = engine, v.Deadline, v.Votes
+	s.arrived, s.banned, s.day = v.Arrived, v.Banned, v.Day
+	s.results = v.Results
+	if s.results == nil {
+		s.results = map[string]string{}
+	}
+	if s.arrived == nil {
+		s.arrived = map[string]bool{}
+	}
+	if s.banned == nil {
+		s.banned = map[string]bool{}
+	}
 	if s.deadline == nil {
 		s.deadline = map[string]time.Time{}
 	}

@@ -46,6 +46,7 @@ type Request struct {
 
 type Overview struct {
 	Me       User      `json:"me"`
+	Admin    bool      `json:"admin"`
 	Team     *Team     `json:"team"`
 	Requests []Request `json:"requests"`
 	Open     []Team    `json:"open"`
@@ -220,8 +221,9 @@ func (s *Service) Answer(ctx context.Context, actor, request int64, accept bool)
 	})
 }
 
-// Remove kicks a member or leaves. A captain who leaves disbands the team.
-func (s *Service) Remove(ctx context.Context, actor, target int64) error {
+// Remove kicks a member or leaves. A captain must name a successor,
+// and the last member leaving disbands the team.
+func (s *Service) Remove(ctx context.Context, actor, target, successor int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		team, err := teamOf(tx, target)
 		if err != nil {
@@ -238,10 +240,26 @@ func (s *Service) Remove(ctx context.Context, actor, target int64) error {
 			return errDenied
 		}
 		if target == captain {
-			_, err = tx.Exec(`DELETE FROM teams WHERE id = $1`, team)
-		} else {
-			_, err = tx.Exec(`DELETE FROM team_members WHERE user_id = $1`, target)
+			n, err := id(tx, `SELECT count(*) FROM team_members WHERE team_id = $1`, team)
+			if err != nil {
+				return err
+			}
+			if n == 1 {
+				_, err = tx.Exec(`DELETE FROM teams WHERE id = $1`, team)
+				return err
+			}
+			next, err := teamOf(tx, successor)
+			if err != nil {
+				return err
+			}
+			if successor == target || next != team {
+				return Error("เลือกหัวหน้าทีมคนใหม่ก่อน")
+			}
+			if _, err := tx.Exec(`UPDATE teams SET captain_id = $1 WHERE id = $2`, successor, team); err != nil {
+				return err
+			}
 		}
+		_, err = tx.Exec(`DELETE FROM team_members WHERE user_id = $1`, target)
 		return err
 	})
 }
@@ -305,4 +323,48 @@ func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
 		o.Open = append(o.Open, t)
 	}
 	return o, open.Err()
+}
+
+// Mine returns the user's team (0 if none) and whether the user is captain.
+func (s *Service) Mine(ctx context.Context, user int64) (team int64, captain bool, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT t.id, t.captain_id = $1 FROM team_members m JOIN teams t ON t.id = m.team_id
+		WHERE m.user_id = $1`, user).Scan(&team, &captain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return team, captain, err
+}
+
+// All returns member counts and names of every team, keyed by id.
+func (s *Service) All(ctx context.Context) (map[string]int, map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id::text, t.name, count(m.user_id) FROM teams t
+		LEFT JOIN team_members m ON m.team_id = t.id GROUP BY t.id`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	counts, names := map[string]int{}, map[string]string{}
+	for rows.Next() {
+		var id, name string
+		var n int
+		if err := rows.Scan(&id, &name, &n); err != nil {
+			return nil, nil, err
+		}
+		counts[id], names[id] = n, name
+	}
+	return counts, names, rows.Err()
+}
+
+// Reset deletes all teams. Users are kept.
+func (s *Service) Reset() error {
+	_, err := s.db.Exec(`DELETE FROM teams`)
+	return err
+}
+
+// IsAdmin reads the role from the database on every call.
+func (s *Service) IsAdmin(ctx context.Context, user int64) (ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT role = 'admin' FROM users WHERE id = $1`, user).Scan(&ok)
+	return ok, err
 }

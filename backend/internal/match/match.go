@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"log"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -25,7 +26,11 @@ type State struct {
 	queue.View
 	SecondsLeft map[string]int `json:"secondsLeft"`
 	Votes       map[string]int `json:"votes"`
-	VotesNeeded int            `json:"votesNeeded"`
+	VotesNeeded int             `json:"votesNeeded"`
+	Arrived     map[string]bool `json:"arrived"`
+	ResultVotes map[string]int  `json:"resultVotes"`
+	Banned      map[string]bool `json:"banned"`
+	ResultNeeded int            `json:"resultVotesNeeded"`
 }
 
 type Service struct {
@@ -35,6 +40,10 @@ type Service struct {
 	now      func() time.Time
 	deadline map[string]time.Time       // called teams not yet checked in
 	votes    map[string]map[string]bool // target -> voters
+	arrived  map[string]bool            // waiting for confirmation
+	banned   map[string]bool            // skipped twice today
+	results  map[string]string          // voter -> losing team
+	day      string
 }
 
 func New() *Service {
@@ -43,6 +52,9 @@ func New() *Service {
 		now:      time.Now,
 		deadline: map[string]time.Time{},
 		votes:    map[string]map[string]bool{},
+		arrived:  map[string]bool{},
+		banned:   map[string]bool{},
+		results:  map[string]string{},
 	}
 }
 
@@ -73,7 +85,14 @@ func (s *Service) VoteSkip(target, voter string) error {
 		// Clear first, so a team that is called again gets a new timer.
 		delete(s.deadline, target)
 		delete(s.votes, target)
-		return s.engine.Skip(target)
+		if err := s.engine.Skip(target); err != nil {
+			return err
+		}
+		delete(s.arrived, target)
+		if !s.engine.Has(target) {
+			s.banned[target] = true
+		}
+		return nil
 	})
 }
 
@@ -108,6 +127,9 @@ func (s *Service) do(action func() error) error {
 
 // sync starts timers for newly called teams and drops finished ones.
 func (s *Service) sync() {
+	if !s.playing() {
+		clear(s.results)
+	}
 	v := s.engine.View()
 	waiting := func(id string) bool {
 		return slices.Contains(v.Court, id) && !slices.Contains(v.CheckedIn, id)
@@ -116,6 +138,11 @@ func (s *Service) sync() {
 		if !waiting(id) {
 			delete(s.deadline, id)
 			delete(s.votes, id)
+		}
+	}
+	for id := range s.arrived {
+		if !waiting(id) {
+			delete(s.arrived, id)
 		}
 	}
 	for _, id := range v.Court {
@@ -132,8 +159,15 @@ func (s *Service) State() State {
 		View:        s.engine.View(),
 		SecondsLeft: map[string]int{},
 		Votes:       map[string]int{},
+		Arrived:     maps.Clone(s.arrived),
+		Banned:      maps.Clone(s.banned),
 		VotesNeeded: queue.VotesNeeded(s.engine.Teams() - 1),
 	}
+	st.ResultVotes = map[string]int{}
+	for _, loser := range s.results {
+		st.ResultVotes[loser]++
+	}
+	st.ResultNeeded = queue.VotesNeeded(s.engine.Teams() - 2)
 	for id, d := range s.deadline {
 		st.SecondsLeft[id] = max(0, int(math.Ceil(d.Sub(s.now()).Seconds())))
 		st.Votes[id] = len(s.votes[id])

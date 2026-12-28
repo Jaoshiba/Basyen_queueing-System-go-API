@@ -1,53 +1,80 @@
-// Package httpapi is a development skeleton: no authentication yet.
+// Package httpapi exposes the service over HTTP.
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
+	"strconv"
 
 	"basyen/internal/match"
 	"basyen/internal/team"
 )
 
-type request struct {
-	Name  string `json:"name"`
-	Voter string `json:"voter"`
-}
-
-// action decodes the request and runs do.
-func action(do func(request) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var body request
-		r.Body = http.MaxBytesReader(w, r.Body, 1024)
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "invalid body", http.StatusBadRequest)
-			return
-		}
-		body.Name = strings.TrimSpace(body.Name)
-		if body.Name == "" || len(body.Name) > 100 {
-			http.Error(w, "invalid name", http.StatusBadRequest)
-			return
-		}
-		if err := do(body); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
-func New(s *match.Service, teams *team.Service, devLogin bool) http.Handler {
+func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/court", func(w http.ResponseWriter, _ *http.Request) {
+	s := accounts(mux, teams, m, devLogin)
+
+	mux.HandleFunc("GET /api/court", func(w http.ResponseWriter, r *http.Request) {
+		_, names, err := teams.All(r.Context())
+		if err != nil {
+			reply(w, err)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(s.State())
+		json.NewEncoder(w).Encode(struct {
+			match.State
+			Names map[string]string `json:"names"`
+		}{m.State(), names})
 	})
-	// Development only: anyone can call these until login exists.
-	mux.HandleFunc("POST /api/queue", action(func(r request) error { return s.Join(r.Name) }))
-	mux.HandleFunc("POST /api/checkin", action(func(r request) error { return s.CheckIn(r.Name) }))
-	mux.HandleFunc("POST /api/result", action(func(r request) error { return s.Finish(r.Name) }))
-	mux.HandleFunc("POST /api/skip", action(func(r request) error { return s.VoteSkip(r.Name, r.Voter) }))
-	accounts(mux, teams, devLogin)
-	return mux
+
+	// play runs do with the logged-in user's team id.
+	play := func(do func(mine, target string) error) http.HandlerFunc {
+		return s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+			id, _, err := teams.Mine(r.Context(), me.ID)
+			if err != nil {
+				return err
+			}
+			if id == 0 {
+				return team.Error("ยังไม่มีทีม")
+			}
+			return do(strconv.FormatInt(id, 10), in.Name)
+		})
+	}
+	mux.HandleFunc("POST /api/arrive", play(func(mine, _ string) error { return m.Arrive(mine) }))
+	mux.HandleFunc("POST /api/confirm", play(func(mine, target string) error { return m.Confirm(target, mine) }))
+	mux.HandleFunc("POST /api/lost", play(func(mine, _ string) error { return m.Finish(mine) }))
+	mux.HandleFunc("POST /api/skip", play(func(mine, target string) error { return m.VoteSkip(target, mine) }))
+	mux.HandleFunc("POST /api/result-vote", play(func(mine, target string) error { return m.VoteResult(target, mine) }))
+	admin(mux, s, teams, m)
+	mux.HandleFunc("POST /api/queue", s.authed(func(r *http.Request, me team.User, _ int64, _ input) error {
+		return m.Enter(func() (string, error) { return eligible(r.Context(), teams, me.ID) })
+	}))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := m.Tick(teams.Reset); err != nil {
+			reply(w, err)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func eligible(ctx context.Context, teams *team.Service, user int64) (string, error) {
+	id, captain, err := teams.Mine(ctx, user)
+	if err != nil {
+		return "", err
+	}
+	if id == 0 || !captain {
+		return "", team.Error("เฉพาะหัวหน้าทีม")
+	}
+	counts, _, err := teams.All(ctx)
+	if err != nil {
+		return "", err
+	}
+	key := strconv.FormatInt(id, 10)
+	if counts[key] < team.MaxSize {
+		return "", team.Error("ต้องครบ 3 คน")
+	}
+	return key, nil
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 
+	"basyen/internal/domain/queue"
+	"basyen/internal/match"
 	"basyen/internal/team"
 )
 
@@ -18,13 +20,16 @@ const cookieName = "session"
 type input struct {
 	Name   string `json:"name"`
 	On     bool   `json:"on"`
-	Accept bool   `json:"accept"`
+	Accept    bool  `json:"accept"`
+	Successor int64 `json:"successor"`
 }
 
 // Sessions live in memory: restarting the API logs everyone out.
 type sessions struct {
 	mu    sync.Mutex
 	users map[string]team.User
+
+	authed func(func(*http.Request, team.User, int64, input) error) http.HandlerFunc
 }
 
 func (s *sessions) user(r *http.Request) (team.User, bool) {
@@ -43,12 +48,22 @@ func reply(w http.ResponseWriter, err error) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
-	case errors.As(err, &rule):
-		http.Error(w, rule.Error(), http.StatusConflict)
+	case errors.As(err, &rule), expected(err):
+		http.Error(w, err.Error(), http.StatusConflict)
 	default:
 		log.Print(err)
 		http.Error(w, "เกิดข้อผิดพลาด", http.StatusInternalServerError)
 	}
+}
+
+func expected(err error) bool {
+	for _, e := range []error{queue.ErrDuplicate, queue.ErrNotFound, queue.ErrNotReady,
+		match.ErrTooEarly, match.ErrBadVoter, match.ErrSave, match.ErrLocked, match.ErrBanned, match.ErrSelf, match.ErrNotPlaying} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
 }
 
 func read(w http.ResponseWriter, r *http.Request) (in input, ok bool) {
@@ -65,7 +80,7 @@ func read(w http.ResponseWriter, r *http.Request) (in input, ok bool) {
 	return in, true
 }
 
-func accounts(mux *http.ServeMux, teams *team.Service, devLogin bool) {
+func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogin bool) *sessions {
 	s := &sessions{users: map[string]team.User{}}
 
 	// authed runs do for a logged-in user. id is the {id} path value, or 0.
@@ -81,7 +96,14 @@ func accounts(mux *http.ServeMux, teams *team.Service, devLogin bool) {
 				return
 			}
 			id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-			reply(w, do(r, me, id, in))
+			err := do(r, me, id, in)
+			if err == nil {
+				err = m.Refresh(func() (map[string]int, error) {
+					counts, _, err := teams.All(r.Context())
+					return counts, err
+				})
+			}
+			reply(w, err)
 		}
 	}
 
@@ -129,6 +151,9 @@ func accounts(mux *http.ServeMux, teams *team.Service, devLogin bool) {
 			return
 		}
 		o, err := teams.Overview(r.Context(), me)
+		if err == nil {
+			o.Admin, err = teams.IsAdmin(r.Context(), me.ID)
+		}
 		if err != nil {
 			reply(w, err)
 			return
@@ -155,7 +180,15 @@ func accounts(mux *http.ServeMux, teams *team.Service, devLogin bool) {
 	mux.HandleFunc("POST /api/requests/{id}", authed(func(r *http.Request, me team.User, id int64, in input) error {
 		return teams.Answer(r.Context(), me.ID, id, in.Accept)
 	}))
-	mux.HandleFunc("DELETE /api/members/{id}", authed(func(r *http.Request, me team.User, id int64, _ input) error {
-		return teams.Remove(r.Context(), me.ID, id)
+	mux.HandleFunc("DELETE /api/members/{id}", authed(func(r *http.Request, me team.User, id int64, in input) error {
+		current, _, err := teams.Mine(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		return m.Locked(strconv.FormatInt(current, 10), func() error {
+			return teams.Remove(r.Context(), me.ID, id, in.Successor)
+		})
 	}))
+	s.authed = authed
+	return s
 }

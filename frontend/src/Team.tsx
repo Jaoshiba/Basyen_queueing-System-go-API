@@ -9,6 +9,7 @@ export default function TeamPanel() {
   const [data, setData] = useState<Overview | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [successor, setSuccessor] = useState(0);
 
   async function load() {
     const res = await fetch("/api/me");
@@ -59,13 +60,24 @@ export default function TeamPanel() {
               <li key={m.id}>
                 {m.name} {m.id === team.captainId && "(หัวหน้า)"}{" "}
                 {(captain || m.id === me.id) && (
-                  <button onClick={() => send(`members/${m.id}`, {}, "DELETE")}>
-                    {m.id !== me.id ? "เตะออก" : captain ? "ยุบทีม" : "ออกจากทีม"}
+                  <button onClick={() => send(`members/${m.id}`, { successor }, "DELETE")}>
+                    {m.id !== me.id ? "เตะออก" : team.members.length === 1 ? "ยุบทีม" : "ออกจากทีม"}
                   </button>
                 )}
               </li>
             ))}
           </ul>
+          {captain && team.members.length > 1 && (
+            <p>
+              ถ้าจะออก ให้เลือกหัวหน้าคนใหม่{" "}
+              <select value={successor} onChange={(e) => setSuccessor(Number(e.target.value))}>
+                <option value={0}>- เลือก -</option>
+                {team.members.filter((m) => m.id !== me.id).map((m) => (
+                  <option key={m.id} value={m.id}>{m.name}</option>
+                ))}
+              </select>
+            </p>
+          )}
           {captain && (
             <>
               <label>
