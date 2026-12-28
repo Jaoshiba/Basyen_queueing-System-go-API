@@ -1,0 +1,117 @@
+// Package match adds the check-in timer and skip votes around the queue engine.
+package match
+
+import (
+	"errors"
+	"math"
+	"slices"
+	"sync"
+	"time"
+
+	"basyen/internal/domain/queue"
+)
+
+const CheckInWindow = 60 * time.Second
+
+var (
+	ErrTooEarly = errors.New("check-in time is not over yet")
+	ErrBadVoter = errors.New("this team cannot vote")
+)
+
+type State struct {
+	queue.View
+	SecondsLeft map[string]int `json:"secondsLeft"`
+	Votes       map[string]int `json:"votes"`
+	VotesNeeded int            `json:"votesNeeded"`
+}
+
+type Service struct {
+	mu       sync.Mutex
+	engine   *queue.Engine
+	now      func() time.Time
+	deadline map[string]time.Time       // called teams not yet checked in
+	votes    map[string]map[string]bool // target -> voters
+}
+
+func New() *Service {
+	return &Service{
+		engine:   queue.New(),
+		now:      time.Now,
+		deadline: map[string]time.Time{},
+		votes:    map[string]map[string]bool{},
+	}
+}
+
+func (s *Service) Join(id string) error    { return s.do(func() error { return s.engine.Join(id) }) }
+func (s *Service) CheckIn(id string) error { return s.do(func() error { return s.engine.CheckIn(id) }) }
+func (s *Service) Finish(id string) error  { return s.do(func() error { return s.engine.Finish(id) }) }
+
+// VoteSkip records one vote per team and skips the target once there are enough.
+func (s *Service) VoteSkip(target, voter string) error {
+	return s.do(func() error {
+		d, ok := s.deadline[target]
+		if !ok {
+			return queue.ErrNotFound
+		}
+		if s.now().Before(d) {
+			return ErrTooEarly
+		}
+		if voter == target || !s.engine.Has(voter) {
+			return ErrBadVoter
+		}
+		if s.votes[target] == nil {
+			s.votes[target] = map[string]bool{}
+		}
+		s.votes[target][voter] = true
+		if len(s.votes[target]) < queue.VotesNeeded(s.engine.Teams()-1) {
+			return nil
+		}
+		// Clear first, so a team that is called again gets a new timer.
+		delete(s.deadline, target)
+		delete(s.votes, target)
+		return s.engine.Skip(target)
+	})
+}
+
+func (s *Service) do(action func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := action()
+	s.sync()
+	return err
+}
+
+// sync starts timers for newly called teams and drops finished ones.
+func (s *Service) sync() {
+	v := s.engine.View()
+	waiting := func(id string) bool {
+		return slices.Contains(v.Court, id) && !slices.Contains(v.CheckedIn, id)
+	}
+	for id := range s.deadline {
+		if !waiting(id) {
+			delete(s.deadline, id)
+			delete(s.votes, id)
+		}
+	}
+	for _, id := range v.Court {
+		if _, ok := s.deadline[id]; !ok && waiting(id) {
+			s.deadline[id] = s.now().Add(CheckInWindow)
+		}
+	}
+}
+
+func (s *Service) State() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := State{
+		View:        s.engine.View(),
+		SecondsLeft: map[string]int{},
+		Votes:       map[string]int{},
+		VotesNeeded: queue.VotesNeeded(s.engine.Teams() - 1),
+	}
+	for id, d := range s.deadline {
+		st.SecondsLeft[id] = max(0, int(math.Ceil(d.Sub(s.now()).Seconds())))
+		st.Votes[id] = len(s.votes[id])
+	}
+	return st
+}

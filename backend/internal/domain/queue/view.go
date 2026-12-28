@@ -31,3 +31,9 @@ func (e *Engine) View() View {
 	}
 	return v
 }
+
+// Has reports whether the team is still registered.
+func (e *Engine) Has(id string) bool { _, ok := e.teams[id]; return ok }
+
+// Teams is the number of registered teams.
+func (e *Engine) Teams() int { return len(e.teams) }
