@@ -49,3 +49,6 @@ func (p *Postgres) Save(data []byte) error {
 		courtID, string(data))
 	return err
 }
+
+// DB exposes the connection pool to other packages.
+func (p *Postgres) DB() *sql.DB { return p.db }

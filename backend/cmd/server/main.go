@@ -9,6 +9,7 @@ import (
 	"basyen/internal/httpapi"
 	"basyen/internal/match"
 	"basyen/internal/store"
+	"basyen/internal/team"
 )
 
 func main() {
@@ -20,6 +21,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: ":8080", Handler: httpapi.New(svc), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: ":8080", Handler: httpapi.New(svc, team.New(db.DB()), os.Getenv("DEV_LOGIN") == "true"), ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

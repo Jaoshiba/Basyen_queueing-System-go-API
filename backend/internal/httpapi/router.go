@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"basyen/internal/match"
+	"basyen/internal/team"
 )
 
 type request struct {
@@ -36,7 +37,7 @@ func action(do func(request) error) http.HandlerFunc {
 	}
 }
 
-func New(s *match.Service) http.Handler {
+func New(s *match.Service, teams *team.Service, devLogin bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/court", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -47,5 +48,6 @@ func New(s *match.Service) http.Handler {
 	mux.HandleFunc("POST /api/checkin", action(func(r request) error { return s.CheckIn(r.Name) }))
 	mux.HandleFunc("POST /api/result", action(func(r request) error { return s.Finish(r.Name) }))
 	mux.HandleFunc("POST /api/skip", action(func(r request) error { return s.VoteSkip(r.Name, r.Voter) }))
+	accounts(mux, teams, devLogin)
 	return mux
 }

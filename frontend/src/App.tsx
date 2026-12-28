@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import TeamPanel from "./Team";
 
 type View = { court: string[]; newQueue: string[]; oldQueue: string[]; champ: string; checkedIn: string[];
   secondsLeft: Record<string, number>; votes: Record<string, number>; votesNeeded: number };
@@ -48,6 +49,8 @@ export default function App() {
   return (
     <main>
       <h1>Basyen Queue</h1>
+      <TeamPanel />
+      <hr />
       <form onSubmit={join}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="ชื่อทีม" />
         <button disabled={!name.trim()}>เข้าคิว</button>
