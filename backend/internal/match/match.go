@@ -2,7 +2,9 @@
 package match
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"math"
 	"slices"
 	"sync"
@@ -16,6 +18,7 @@ const CheckInWindow = 60 * time.Second
 var (
 	ErrTooEarly = errors.New("check-in time is not over yet")
 	ErrBadVoter = errors.New("this team cannot vote")
+	ErrSave     = errors.New("could not save, please try again")
 )
 
 type State struct {
@@ -28,6 +31,7 @@ type State struct {
 type Service struct {
 	mu       sync.Mutex
 	engine   *queue.Engine
+	store    Store // nil keeps state in memory only
 	now      func() time.Time
 	deadline map[string]time.Time       // called teams not yet checked in
 	votes    map[string]map[string]bool // target -> voters
@@ -76,8 +80,29 @@ func (s *Service) VoteSkip(target, voter string) error {
 func (s *Service) do(action func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := action()
+	before, err := s.encode()
+	if err != nil {
+		return err
+	}
+	err = action()
 	s.sync()
+	if s.store == nil {
+		return err
+	}
+	after, encodeErr := s.encode()
+	if encodeErr == nil && bytes.Equal(before, after) {
+		return err
+	}
+	if encodeErr == nil {
+		encodeErr = s.store.Save(after)
+	}
+	if encodeErr != nil {
+		log.Print("save state: ", encodeErr)
+		if restoreErr := s.decode(before); restoreErr != nil {
+			log.Print("restore state: ", restoreErr)
+		}
+		return ErrSave
+	}
 	return err
 }
 

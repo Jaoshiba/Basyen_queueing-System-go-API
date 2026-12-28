@@ -7,9 +7,22 @@ services:
     ports: ["127.0.0.1:5432:5432"]
     volumes:
       - ./backend/migrations:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "basyen"]
+      interval: 2s
+      retries: 30
   api:
-    image: golang:1.24
+    image: golang:1
     working_dir: /app
     command: go run ./cmd/server
-    volumes: ["./backend:/app"]
+    environment:
+      DATABASE_URL: host=db user=postgres password=${DB_PASSWORD} dbname=basyen sslmode=disable
+    volumes: ["./backend:/app", "gomod:/go/pkg/mod"]
     ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  pgdata:
+  gomod:

@@ -1,4 +1,4 @@
-// Package httpapi is a development skeleton: in memory, no authentication yet.
+// Package httpapi is a development skeleton: no authentication yet.
 package httpapi
 
 import (
@@ -36,8 +36,7 @@ func action(do func(request) error) http.HandlerFunc {
 	}
 }
 
-func New() http.Handler {
-	s := match.New()
+func New(s *match.Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/court", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
