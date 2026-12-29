@@ -21,6 +21,8 @@ services:
       LINE_CHANNEL_ID: ${LINE_CHANNEL_ID:-}
       LINE_CHANNEL_SECRET: ${LINE_CHANNEL_SECRET:-}
       PUBLIC_URL: ${PUBLIC_URL:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      FEEDBACK_TO: ${FEEDBACK_TO:-}
       DATABASE_URL: host=db user=postgres password=${DB_PASSWORD} dbname=basyen sslmode=disable
     volumes: ["./backend:/app", "gomod:/go/pkg/mod"]
     ports: ["127.0.0.1:8080:8080"]

@@ -31,6 +31,10 @@ func main() {
 	}
 	handler := httpapi.Protect(httpapi.New(svc, teams, devLogin),
 		os.Getenv("STATIC_DIR"), os.Getenv("TRUST_PROXY") == "true")
-	srv := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	port := os.Getenv("PORT") // set by the hosting platform
+	if port == "" {
+		port = "8080"
+	}
+	srv := &http.Server{Addr: ":" + port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

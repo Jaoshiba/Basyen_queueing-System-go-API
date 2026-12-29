@@ -49,6 +49,7 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 	mux.HandleFunc("POST /api/skip", play(func(mine, target string) error { return m.VoteSkip(target, mine) }))
 	mux.HandleFunc("POST /api/result-vote", play(func(mine, target string) error { return m.VoteResult(target, mine) }))
 	admin(mux, s, teams, m)
+	feedback(mux, s, teams)
 	mux.HandleFunc("POST /api/queue", s.authed(func(r *http.Request, me team.User, _ int64, _ input) error {
 		return m.Enter(func() (string, error) { return eligible(r.Context(), teams, me.ID) })
 	}))

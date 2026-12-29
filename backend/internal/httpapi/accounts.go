@@ -19,7 +19,8 @@ type input struct {
 	Name   string `json:"name"`
 	On     bool   `json:"on"`
 	Accept    bool  `json:"accept"`
-	Successor int64 `json:"successor"`
+	Successor int64  `json:"successor"`
+	Message   string `json:"message"`
 }
 
 // Sessions are kept in the database, so they survive restarts.
@@ -75,7 +76,7 @@ func expected(err error) bool {
 }
 
 func read(w http.ResponseWriter, r *http.Request) (in input, ok bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return in, false

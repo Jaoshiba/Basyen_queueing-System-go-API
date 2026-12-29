@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import TeamPanel from "./Team";
 import Admin from "./Admin";
+import Feedback from "./Feedback";
 import { useLive } from "./live";
 import { request } from "./ui";
 
@@ -125,6 +126,7 @@ export default function App() {
       )}
 
       <TeamPanel />
+      {me && <Feedback />}
       {view && me?.admin && (
         <Admin court={court} queued={[...view.newQueue, ...view.oldQueue]}
           banned={Object.keys(view.banned)} name={name} send={send} />

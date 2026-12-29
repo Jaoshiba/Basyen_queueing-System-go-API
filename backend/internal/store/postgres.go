@@ -20,6 +20,8 @@ func Open(url string) (*Postgres, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Serverless databases drop idle connections.
+	db.SetConnMaxIdleTime(time.Minute)
 	for range 30 {
 		if err = db.Ping(); err == nil {
 			return &Postgres{db}, nil

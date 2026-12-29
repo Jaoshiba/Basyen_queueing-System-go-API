@@ -21,6 +21,8 @@ services:
       LINE_CHANNEL_ID: ${LINE_CHANNEL_ID:-}
       LINE_CHANNEL_SECRET: ${LINE_CHANNEL_SECRET:-}
       PUBLIC_URL: ${PUBLIC_URL:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      FEEDBACK_TO: ${FEEDBACK_TO:-}
       TRUST_PROXY: ${TRUST_PROXY:-false}
     ports: ["127.0.0.1:8081:8080"]
     depends_on:
