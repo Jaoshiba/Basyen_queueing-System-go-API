@@ -110,7 +110,10 @@ func lineLogin(mux *http.ServeMux, s *sessions, teams *team.Service) {
 			fail(err)
 			return
 		}
-		s.start(w, u)
+		if err := s.start(w, r, u); err != nil {
+			fail(err)
+			return
+		}
 		http.Redirect(w, r, base+"/", http.StatusFound)
 	})
 }

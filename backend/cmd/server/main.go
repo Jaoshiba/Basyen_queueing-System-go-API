@@ -21,6 +21,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: ":8080", Handler: httpapi.New(svc, team.New(db.DB()), os.Getenv("DEV_LOGIN") == "true"), ReadHeaderTimeout: 5 * time.Second}
+	teams := team.New(db.DB())
+	if err := teams.EnsureSchema(); err != nil {
+		log.Fatal(err)
+	}
+	devLogin := os.Getenv("DEV_LOGIN") == "true"
+	if devLogin && os.Getenv("APP_ENV") == "production" {
+		log.Fatal("DEV_LOGIN must be off in production")
+	}
+	handler := httpapi.Protect(httpapi.New(svc, teams, devLogin),
+		os.Getenv("STATIC_DIR"), os.Getenv("TRUST_PROXY") == "true")
+	srv := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

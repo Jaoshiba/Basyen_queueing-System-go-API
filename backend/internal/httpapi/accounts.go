@@ -1,14 +1,12 @@
 package httpapi
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 
 	"basyen/internal/domain/queue"
 	"basyen/internal/match"
@@ -24,11 +22,9 @@ type input struct {
 	Successor int64 `json:"successor"`
 }
 
-// Sessions live in memory: restarting the API logs everyone out.
+// Sessions are kept in the database, so they survive restarts.
 type sessions struct {
-	mu    sync.Mutex
-	users map[string]team.User
-
+	teams  *team.Service
 	authed func(func(*http.Request, team.User, int64, input) error) http.HandlerFunc
 }
 
@@ -37,20 +33,22 @@ func (s *sessions) user(r *http.Request) (team.User, bool) {
 	if err != nil {
 		return team.User{}, false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	u, ok := s.users[c.Value]
+	u, ok, err := s.teams.SessionUser(r.Context(), c.Value)
+	if err != nil {
+		log.Print("session: ", err)
+	}
 	return u, ok
 }
 
 // start creates a session and sets its cookie.
-func (s *sessions) start(w http.ResponseWriter, u team.User) {
-	token := rand.Text()
-	s.mu.Lock()
-	s.users[token] = u
-	s.mu.Unlock()
+func (s *sessions) start(w http.ResponseWriter, r *http.Request, u team.User) error {
+	token, err := s.teams.CreateSession(r.Context(), u.ID)
+	if err != nil {
+		return err
+	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/",
-		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		MaxAge: int(team.SessionTTL.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	return nil
 }
 
 func reply(w http.ResponseWriter, err error) {
@@ -91,7 +89,7 @@ func read(w http.ResponseWriter, r *http.Request) (in input, ok bool) {
 }
 
 func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogin bool) *sessions {
-	s := &sessions{users: map[string]team.User{}}
+	s := &sessions{teams: teams}
 
 	// authed runs do for a logged-in user. id is the {id} path value, or 0.
 	authed := func(do func(r *http.Request, me team.User, id int64, in input) error) http.HandlerFunc {
@@ -135,15 +133,19 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 			reply(w, err)
 			return
 		}
-		s.start(w, u)
+		if err := s.start(w, r, u); err != nil {
+			reply(w, err)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	mux.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie(cookieName); err == nil {
-			s.mu.Lock()
-			delete(s.users, c.Value)
-			s.mu.Unlock()
+			if err := teams.DeleteSession(r.Context(), c.Value); err != nil {
+				reply(w, err)
+				return
+			}
 		}
 		http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", MaxAge: -1})
 		w.WriteHeader(http.StatusNoContent)
