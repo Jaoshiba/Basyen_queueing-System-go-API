@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useLive } from "./live";
 
 type User = { id: number; name: string };
 type Team = { id: number; name: string; captainId: number; recruiting: boolean; members: User[] };
@@ -16,11 +17,7 @@ export default function TeamPanel() {
     setData(res.ok ? await res.json() : null);
   }
 
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
-  }, []);
+  useLive(load);
 
   async function send(path: string, body: object = {}, method = "POST") {
     const res = await fetch(`/api/${path}`, { method, body: JSON.stringify(body) });

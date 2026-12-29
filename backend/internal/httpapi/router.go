@@ -13,6 +13,8 @@ import (
 
 func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 	mux := http.NewServeMux()
+	events := newHub()
+	mux.HandleFunc("GET /api/events", events.serve)
 	s := accounts(mux, teams, m, devLogin)
 
 	mux.HandleFunc("GET /api/court", func(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +58,15 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 			reply(w, err)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		if r.Method == http.MethodGet {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		rec := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		mux.ServeHTTP(rec, r)
+		if rec.status < 400 {
+			events.notify()
+		}
 	})
 }
 
