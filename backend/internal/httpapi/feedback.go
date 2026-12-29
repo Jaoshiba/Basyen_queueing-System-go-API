@@ -13,11 +13,10 @@ import (
 	"basyen/internal/team"
 )
 
-// Stay under the email provider's free daily quota.
-const emailsPerDay = 80
+const feedbacksPerDay = 80
 
 func feedback(mux *http.ServeMux, s *sessions, teams *team.Service) {
-	key, to := os.Getenv("RESEND_API_KEY"), os.Getenv("FEEDBACK_TO")
+	webhookURL := strings.TrimSpace(os.Getenv("DISCORD_WEBHOOK_URL"))
 
 	mux.HandleFunc("POST /api/feedback", s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
 		message := strings.TrimSpace(in.Message)
@@ -28,40 +27,34 @@ func feedback(mux *http.ServeMux, s *sessions, teams *team.Service) {
 		if err != nil {
 			return err
 		}
-		if key != "" && to != "" && today <= emailsPerDay {
-			// Already saved, so a mail failure is only logged.
-			go sendEmail(key, to, fmt.Sprintf("จาก %s (#%d)\n\n%s", me.Name, me.ID, message))
+		if webhookURL != "" && today <= feedbacksPerDay {
+			go sendDiscord(webhookURL, fmt.Sprintf("**Basyen feedback** จาก %s (#%d)\n%s", me.Name, me.ID, message))
 		}
 		return nil
 	}))
 }
 
-// sendEmail uses Resend's HTTPS API, since free hosts often block SMTP.
-func sendEmail(key, to, text string) {
+func sendDiscord(webhookURL, content string) {
 	body, err := json.Marshal(map[string]any{
-		"from":    "Basyen <onboarding@resend.dev>",
-		"to":      []string{to},
-		"subject": "Basyen feedback",
-		"text":    text,
+		"content": content,
 	})
 	if err != nil {
-		log.Print("feedback email: ", err)
+		log.Print("feedback discord: ", err)
 		return
 	}
-	req, err := http.NewRequest(http.MethodPost, "https://api.resend.com/emails", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(body))
 	if err != nil {
-		log.Print("feedback email: ", err)
+		log.Print("feedback discord: ", err)
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	res, err := lineClient.Do(req) // shared client with a timeout
 	if err != nil {
-		log.Print("feedback email: ", err)
+		log.Print("feedback discord: ", err)
 		return
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
-		log.Print("feedback email: ", res.Status)
+		log.Print("feedback discord: ", res.Status)
 	}
 }
