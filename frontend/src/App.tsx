@@ -9,7 +9,7 @@ type State = { court: string[]; newQueue: string[]; oldQueue: string[]; champ: s
   arrived: Record<string, boolean>; secondsLeft: Record<string, number>; votes: Record<string, number>;
   votesNeeded: number; names: Record<string, string>; banned: Record<string, boolean>;
   resultVotes: Record<string, number>; resultVotesNeeded: number };
-type Me = { me: { id: number }; admin: boolean; team: { id: number; captainId: number; members: unknown[] } | null };
+type Me = { me: { id: number }; admin: boolean; teams: { id: number; captainId: number; members: unknown[] }[] };
 
 export default function App() {
   const [view, setView] = useState<State>();
@@ -47,16 +47,20 @@ export default function App() {
 
   const left = (id: string) =>
     Math.max(0, (view?.secondsLeft[id] ?? 0) - Math.max(0, Math.floor((now - loadedAt) / 1000)));
-  const team = me?.team;
-  const mine = team ? String(team.id) : "";
+  const myTeams = me?.teams ?? [];
+  const ids = myTeams.map((t) => String(t.id));
+  const isMine = (id: string) => ids.includes(id);
+  const size = (id: string) => myTeams.find((t) => String(t.id) === id)?.members.length ?? 0;
   const name = (id: string) => view?.names[id] ?? id;
   const court = view?.court ?? [];
   const registered = view ? [...view.court, ...view.newQueue, ...view.oldQueue, view.champ] : [];
   const playing = court.length === 2 && view?.checkedIn.length === 2;
 
   const waiting = [["คิวทีมใหม่", view?.newQueue ?? []], ["คิวทีมเก่า", view?.oldQueue ?? []]] as const;
-  const mySpot = waiting.map(([title, ids]) => ids.includes(mine) ? `${title} ลำดับที่ ${ids.indexOf(mine) + 1}` : "").join("");
-  const canQueue = team && team.captainId === me?.me.id && team.members.length === 3 && !registered.includes(mine);
+  const spots = waiting.flatMap(([title, list]) =>
+    list.map((id, i) => isMine(id) ? `${name(id)}: ${title} ลำดับที่ ${i + 1}` : "").filter(Boolean));
+  const inQueue = ids.some((id) => registered.includes(id));
+  const canQueue = myTeams.find((t) => t.captainId === me?.me.id && !registered.includes(String(t.id)));
 
   return (
     <main>
@@ -75,15 +79,17 @@ export default function App() {
           <div className="court">
             {court.map((id) => {
               const checked = view.checkedIn.includes(id);
-              const other = id !== mine && registered.includes(mine);
+              const own = isMine(id);
+              const other = !own && inQueue;
               return (
-                <div key={id} className={id === mine ? "side mine" : "side"}>
+                <div key={id} className={own ? "side mine" : "side"}>
                   <p className="team">{name(id)}</p>
                   {checked ? <p className="ok">✓ พร้อมเล่น</p>
                     : view.arrived[id] ? <p className="muted">รอทีมอื่นยืนยัน</p>
                     : <p className="muted timer">{left(id) > 0 ? `รอ check-in ${left(id)} วินาที` : "หมดเวลา check-in"}</p>}
-                  {id === mine && !checked && !view.arrived[id] && (
-                    <button className="btn primary" onClick={() => send("arrive")}>เรามาถึงแล้ว</button>
+                  {own && !checked && size(id) < 3 && <p className="muted">คนไม่ครบ 3 ยัง check-in ไม่ได้</p>}
+                  {own && !checked && !view.arrived[id] && (
+                    <button className="btn primary" disabled={size(id) < 3} onClick={() => send("arrive", id)}>เรามาถึงแล้ว</button>
                   )}
                   {other && !checked && view.arrived[id] && (
                     <button className="btn primary" onClick={() => send("confirm", id)}>ยืนยันว่ามาแล้ว</button>
@@ -93,13 +99,13 @@ export default function App() {
                       โหวตข้าม ({view.votes[id]}/{view.votesNeeded})
                     </button>
                   )}
-                  {playing && !court.includes(mine) && registered.includes(mine) && (
+                  {playing && !court.some(isMine) && inQueue && (
                     <button className="btn" onClick={() => send("result-vote", id)}>
                       โหวตว่าทีมนี้แพ้ ({view.resultVotes[id] ?? 0}/{view.resultVotesNeeded})
                     </button>
                   )}
-                  {id === mine && playing && (
-                    <button className="btn primary" onClick={() => window.confirm("ยืนยันว่าทีมเราแพ้?") && send("lost")}>เราแพ้</button>
+                  {own && playing && (
+                    <button className="btn primary" onClick={() => window.confirm("ยืนยันว่าทีมเราแพ้?") && send("lost", id)}>เราแพ้</button>
                   )}
                 </div>
               );
@@ -109,7 +115,7 @@ export default function App() {
       )}
 
       {canQueue && <button className="btn primary" onClick={() => send("queue")}>เข้าคิว</button>}
-      {mySpot && <p className="card mine">ทีมของคุณอยู่{mySpot}</p>}
+      {spots.map((s) => <p key={s} className="card mine">{s}</p>)}
 
       {view && (
         <section className="card">
@@ -118,7 +124,7 @@ export default function App() {
             <div key={title}>
               <h2>{title} ({ids.length})</h2>
               {ids.length === 0 ? <p className="muted">ยังไม่มีทีมรอ</p> : (
-                <ol>{ids.map((id) => <li key={id}>{name(id)}{id === mine && " (ทีมคุณ)"}</li>)}</ol>
+                <ol>{ids.map((id) => <li key={id}>{name(id)}{isMine(id) && " (ทีมคุณ)"}</li>)}</ol>
               )}
             </div>
           ))}

@@ -5,12 +5,12 @@ import { request } from "./ui";
 type User = { id: number; name: string };
 type Team = { id: number; name: string; captainId: number; recruiting: boolean; members: User[] };
 type Request = { id: number; userId: number; kind: "invite" | "request"; teamName: string; userName: string };
-type Overview = { me: User; team: Team | null; requests: Request[]; open: Team[] };
+type Overview = { me: User; teams: Team[]; requests: Request[]; open: Team[] };
 
 export default function TeamPanel() {
   const [data, setData] = useState<Overview | null>();
   const [text, setText] = useState("");
-  const [successor, setSuccessor] = useState(0);
+  const [successor, setSuccessor] = useState<Record<number, number>>({});
 
   async function load() {
     try {
@@ -46,8 +46,8 @@ export default function TeamPanel() {
     );
   }
 
-  const { me, team, requests, open } = data;
-  const captain = team?.captainId === me.id;
+  const { me, teams, requests, open } = data;
+  const captainsOne = teams.some((t) => t.captainId === me.id);
 
   return (
     <section className="card">
@@ -56,56 +56,55 @@ export default function TeamPanel() {
         <button className="btn" onClick={() => send("logout")}>ออกจากระบบ</button>
       </div>
 
-      {team ? (
-        <>
-          <h2>ทีม {team.name} ({team.members.length}/3)</h2>
-          {team.members.map((m) => (
-            <div key={m.id} className="row between">
-              <span>{m.name} {m.id === team.captainId && "👑"}</span>
-              {(captain || m.id === me.id) && (
-                <button className="btn danger" onClick={() =>
-                  window.confirm("ยืนยันการนำออกจากทีม?") && send(`members/${m.id}`, { successor }, "DELETE")}>
-                  {m.id !== me.id ? "เตะออก" : team.members.length === 1 ? "ยุบทีม" : "ออกจากทีม"}
-                </button>
-              )}
-            </div>
-          ))}
-          {captain && team.members.length > 1 && (
-            <label className="row">
-              หัวหน้าคนใหม่ (ถ้าจะออก)
-              <select value={successor} onChange={(e) => setSuccessor(Number(e.target.value))}>
-                <option value={0}>- เลือก -</option>
-                {team.members.filter((m) => m.id !== me.id).map((m) => (
-                  <option key={m.id} value={m.id}>{m.name}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {captain && team.members.length < 3 && (
-            <>
+      {teams.map((team) => {
+        const captain = team.captainId === me.id;
+        const next = successor[team.id] ?? 0;
+        return (
+          <div key={team.id} className="side">
+            <h2>ทีม {team.name} ({team.members.length}/3)</h2>
+            {team.members.map((m) => (
+              <div key={m.id} className="row between">
+                <span>{m.name} {m.id === team.captainId && "👑"}</span>
+                {(captain || m.id === me.id) && (
+                  <button className="btn danger" onClick={() => window.confirm("ยืนยันการนำออกจากทีม?") &&
+                    send(`members/${m.id}`, { team: team.id, successor: next }, "DELETE")}>
+                    {m.id !== me.id ? "เตะออก" : team.members.length === 1 ? "ยุบทีม" : "ออกจากทีม"}
+                  </button>
+                )}
+              </div>
+            ))}
+            {captain && team.members.length > 1 && (
               <label className="row">
-                <input type="checkbox" style={{ flex: "none" }} checked={team.recruiting}
-                  onChange={(e) => send("teams/recruiting", { on: e.target.checked })} />
-                ประกาศหาสมาชิก
+                หัวหน้าคนใหม่ (ถ้าจะออก)
+                <select value={next} onChange={(e) => setSuccessor({ ...successor, [team.id]: Number(e.target.value) })}>
+                  <option value={0}>- เลือก -</option>
+                  {team.members.filter((m) => m.id !== me.id).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
               </label>
-              {field("ชื่อ หรือ #รหัส", "ชวน", "teams/invite")}
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <h2>ยังไม่มีทีม</h2>
-          {field("ชื่อทีมใหม่", "สร้างทีม", "teams")}
-          <h3>ทีมที่หาสมาชิก</h3>
-          {open.length === 0 && <p className="muted">ยังไม่มีทีมประกาศ</p>}
-          {open.map((t) => (
-            <div key={t.id} className="row between">
-              <span>{t.name}</span>
-              <button className="btn" onClick={() => send(`teams/${t.id}/join`)}>ขอเข้าทีม</button>
-            </div>
-          ))}
-        </>
-      )}
+            )}
+            {captain && team.members.length < 3 && (
+              <>
+                <label className="row">
+                  <input type="checkbox" style={{ flex: "none" }} checked={team.recruiting}
+                    onChange={(e) => send("teams/recruiting", { on: e.target.checked })} />
+                  ประกาศหาสมาชิก
+                </label>
+                {field("ชื่อ หรือ #รหัส", "ชวน", "teams/invite")}
+              </>
+            )}
+          </div>
+        );
+      })}
+
+      {!captainsOne && field("ชื่อทีมใหม่", "สร้างทีม", "teams")}
+      <h3>ทีมที่หาสมาชิก</h3>
+      {open.length === 0 && <p className="muted">ยังไม่มีทีมประกาศ</p>}
+      {open.map((t) => (
+        <div key={t.id} className="row between">
+          <span>{t.name}</span>
+          <button className="btn" onClick={() => send(`teams/${t.id}/join`)}>ขอเข้าทีม</button>
+        </div>
+      ))}
 
       {requests.map((r) => {
         const mine = r.userId === me.id;

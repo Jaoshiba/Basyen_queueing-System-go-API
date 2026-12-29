@@ -80,7 +80,7 @@ func (s *Service) Refresh(counts func() (map[string]int, error)) error {
 		}
 		for _, id := range s.engine.IDs() {
 			if c, ok := n[id]; ok {
-				if err := s.engine.SetReady(id, c >= 3); err != nil {
+				if err := s.engine.SetReady(id, c > 0); err != nil {
 					return err
 				}
 			} else {

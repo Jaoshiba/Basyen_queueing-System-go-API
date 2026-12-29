@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"basyen/internal/match"
@@ -30,24 +31,90 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 		}{m.State(), names})
 	})
 
-	// play runs do with the logged-in user's team id.
-	play := func(do func(mine, target string) error) http.HandlerFunc {
+	// play runs do with the user's team ids and the team id sent by the client.
+	play := func(do func(ctx context.Context, mine []string, target string) error) http.HandlerFunc {
 		return s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
-			id, _, err := teams.Mine(r.Context(), me.ID)
+			ids, _, err := teams.Memberships(r.Context(), me.ID)
 			if err != nil {
 				return err
 			}
-			if id == 0 {
-				return team.Error("ยังไม่มีทีม")
+			mine := []string{}
+			for _, id := range ids {
+				mine = append(mine, strconv.FormatInt(id, 10))
 			}
-			return do(strconv.FormatInt(id, 10), in.Name)
+			return do(r.Context(), mine, in.Name)
 		})
 	}
-	mux.HandleFunc("POST /api/arrive", play(func(mine, _ string) error { return m.Arrive(mine) }))
-	mux.HandleFunc("POST /api/confirm", play(func(mine, target string) error { return m.Confirm(target, mine) }))
-	mux.HandleFunc("POST /api/lost", play(func(mine, _ string) error { return m.Finish(mine) }))
-	mux.HandleFunc("POST /api/skip", play(func(mine, target string) error { return m.VoteSkip(target, mine) }))
-	mux.HandleFunc("POST /api/result-vote", play(func(mine, target string) error { return m.VoteResult(target, mine) }))
+	// voter picks one team per person, so nobody can vote twice through two teams.
+	voter := func(mine, exclude []string) (string, error) {
+		for _, id := range exclude {
+			if slices.Contains(mine, id) {
+				return "", team.Error("คุณอยู่ในทีมนี้ ต้องให้คนอื่นกด")
+			}
+		}
+		st := m.State()
+		all := slices.Concat(st.Court, st.New, st.Old, []string{st.Champ})
+		for _, id := range mine {
+			if slices.Contains(all, id) {
+				return id, nil
+			}
+		}
+		return "", team.Error("ทีมของคุณยังไม่ได้อยู่ในคิว")
+	}
+	member := func(mine []string, target string) error {
+		if !slices.Contains(mine, target) {
+			return team.Error("ไม่ใช่ทีมของคุณ")
+		}
+		return nil
+	}
+	mux.HandleFunc("POST /api/arrive", play(func(ctx context.Context, mine []string, target string) error {
+		if err := member(mine, target); err != nil {
+			return err
+		}
+		st := m.State()
+		var opponent int64 // only counts once the other side has shown up
+		for _, id := range st.Court {
+			if id != target && (st.Arrived[id] || slices.Contains(st.CheckedIn, id)) {
+				opponent, _ = strconv.ParseInt(id, 10, 64)
+			}
+		}
+		own, _ := strconv.ParseInt(target, 10, 64)
+		n, err := teams.Available(ctx, own, opponent)
+		if err != nil {
+			return err
+		}
+		if n < team.MaxSize {
+			return team.Error("ต้องมีผู้เล่นครบ 3 คน ที่ไม่ซ้ำกับทีมคู่แข่ง")
+		}
+		return m.Arrive(target)
+	}))
+	mux.HandleFunc("POST /api/lost", play(func(_ context.Context, mine []string, target string) error {
+		if err := member(mine, target); err != nil {
+			return err
+		}
+		return m.Finish(target)
+	}))
+	mux.HandleFunc("POST /api/confirm", play(func(_ context.Context, mine []string, target string) error {
+		by, err := voter(mine, []string{target})
+		if err != nil {
+			return err
+		}
+		return m.Confirm(target, by)
+	}))
+	mux.HandleFunc("POST /api/skip", play(func(_ context.Context, mine []string, target string) error {
+		by, err := voter(mine, []string{target})
+		if err != nil {
+			return err
+		}
+		return m.VoteSkip(target, by)
+	}))
+	mux.HandleFunc("POST /api/result-vote", play(func(_ context.Context, mine []string, target string) error {
+		by, err := voter(mine, m.State().Court)
+		if err != nil {
+			return err
+		}
+		return m.VoteResult(target, by)
+	}))
 	admin(mux, s, teams, m)
 	feedback(mux, s, teams)
 	mux.HandleFunc("POST /api/queue", s.authed(func(r *http.Request, me team.User, _ int64, _ input) error {
@@ -72,20 +139,12 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 }
 
 func eligible(ctx context.Context, teams *team.Service, user int64) (string, error) {
-	id, captain, err := teams.Mine(ctx, user)
+	_, captainOf, err := teams.Memberships(ctx, user)
 	if err != nil {
 		return "", err
 	}
-	if id == 0 || !captain {
+	if captainOf == 0 {
 		return "", team.Error("เฉพาะหัวหน้าทีม")
 	}
-	counts, _, err := teams.All(ctx)
-	if err != nil {
-		return "", err
-	}
-	key := strconv.FormatInt(id, 10)
-	if counts[key] < team.MaxSize {
-		return "", team.Error("ต้องครบ 3 คน")
-	}
-	return key, nil
+	return strconv.FormatInt(captainOf, 10), nil
 }

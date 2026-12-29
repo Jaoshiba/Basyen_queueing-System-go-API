@@ -21,6 +21,7 @@ type input struct {
 	Accept    bool  `json:"accept"`
 	Successor int64  `json:"successor"`
 	Message   string `json:"message"`
+	Team      int64  `json:"team"`
 }
 
 // Sessions are kept in the database, so they survive restarts.
@@ -189,12 +190,8 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 		return teams.Answer(r.Context(), me.ID, id, in.Accept)
 	}))
 	mux.HandleFunc("DELETE /api/members/{id}", authed(func(r *http.Request, me team.User, id int64, in input) error {
-		current, _, err := teams.Mine(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		return m.Locked(strconv.FormatInt(current, 10), func() error {
-			return teams.Remove(r.Context(), me.ID, id, in.Successor)
+		return m.Locked(strconv.FormatInt(in.Team, 10), func() error {
+			return teams.Remove(r.Context(), me.ID, in.Team, id, in.Successor)
 		})
 	}))
 	s.authed = authed

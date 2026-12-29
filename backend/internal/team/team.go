@@ -17,7 +17,8 @@ type Error string
 func (e Error) Error() string { return string(e) }
 
 const (
-	errInTeam     = Error("มีทีมอยู่แล้ว")
+	errInTeam     = Error("อยู่ในทีมนี้แล้ว")
+	errOneCaptain = Error("เป็นหัวหน้าได้ทีมเดียว")
 	errFull       = Error("ทีมเต็มแล้ว")
 	errNotCaptain = Error("เฉพาะหัวหน้าทีม")
 	errNotFound   = Error("ไม่พบข้อมูล")
@@ -48,7 +49,7 @@ type Request struct {
 type Overview struct {
 	Me       User      `json:"me"`
 	Admin    bool      `json:"admin"`
-	Team     *Team     `json:"team"`
+	Teams    []*Team   `json:"teams"`
 	Requests []Request `json:"requests"`
 	Open     []Team    `json:"open"`
 }
@@ -87,8 +88,9 @@ func id(tx *sql.Tx, query string, args ...any) (n int64, err error) {
 	return n, err
 }
 
-func teamOf(tx *sql.Tx, user int64) (int64, error) {
-	return id(tx, `SELECT team_id FROM team_members WHERE user_id = $1`, user)
+func isMember(tx *sql.Tx, team, user int64) (bool, error) {
+	n, err := id(tx, `SELECT count(*) FROM team_members WHERE team_id = $1 AND user_id = $2`, team, user)
+	return n > 0, err
 }
 
 func captainTeam(tx *sql.Tx, user int64) (int64, error) {
@@ -101,11 +103,9 @@ func captainTeam(tx *sql.Tx, user int64) (int64, error) {
 
 // addMember expects the team row to be locked or newly created.
 func addMember(tx *sql.Tx, team, user int64) error {
-	current, err := teamOf(tx, user)
-	if err != nil {
+	if in, err := isMember(tx, team, user); err != nil {
 		return err
-	}
-	if current != 0 {
+	} else if in {
 		return errInTeam
 	}
 	n, err := id(tx, `SELECT count(*) FROM team_members WHERE team_id = $1`, team)
@@ -118,12 +118,17 @@ func addMember(tx *sql.Tx, team, user int64) error {
 	if _, err := tx.Exec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, team, user); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`DELETE FROM join_requests WHERE user_id = $1`, user)
+	_, err = tx.Exec(`DELETE FROM join_requests WHERE user_id = $1 AND team_id = $2`, user, team)
 	return err
 }
 
 func (s *Service) Create(ctx context.Context, user int64, name string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		if other, err := id(tx, `SELECT id FROM teams WHERE captain_id = $1`, user); err != nil {
+			return err
+		} else if other != 0 {
+			return errOneCaptain
+		}
 		team, err := id(tx, `INSERT INTO teams (name, captain_id) VALUES ($1, $2) RETURNING id`, name, user)
 		if err != nil {
 			return err
@@ -162,9 +167,9 @@ func (s *Service) Invite(ctx context.Context, captain int64, name string) error 
 		if err != nil {
 			return err
 		}
-		if current, err := teamOf(tx, user); err != nil {
+		if in, err := isMember(tx, team, user); err != nil {
 			return err
-		} else if current != 0 {
+		} else if in {
 			return errInTeam
 		}
 		return addRequest(tx, team, user, "invite")
@@ -173,9 +178,9 @@ func (s *Service) Invite(ctx context.Context, captain int64, name string) error 
 
 func (s *Service) Ask(ctx context.Context, user, team int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if current, err := teamOf(tx, user); err != nil {
+		if in, err := isMember(tx, team, user); err != nil {
 			return err
-		} else if current != 0 {
+		} else if in {
 			return errInTeam
 		}
 		found, err := id(tx, `SELECT id FROM teams WHERE id = $1 AND recruiting`, team)
@@ -221,9 +226,9 @@ func (s *Service) Answer(ctx context.Context, actor, request int64, accept bool)
 
 // Remove kicks a member or leaves. A captain must name a successor,
 // and the last member leaving disbands the team.
-func (s *Service) Remove(ctx context.Context, actor, target, successor int64) error {
+func (s *Service) Remove(ctx context.Context, actor, team, target, successor int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		team, err := teamOf(tx, target)
+		in, err := isMember(tx, team, target)
 		if err != nil {
 			return err
 		}
@@ -231,7 +236,7 @@ func (s *Service) Remove(ctx context.Context, actor, target, successor int64) er
 		if err != nil {
 			return err
 		}
-		if captain == 0 {
+		if captain == 0 || !in {
 			return errNotFound
 		}
 		if actor != target && actor != captain {
@@ -246,28 +251,34 @@ func (s *Service) Remove(ctx context.Context, actor, target, successor int64) er
 				_, err = tx.Exec(`DELETE FROM teams WHERE id = $1`, team)
 				return err
 			}
-			next, err := teamOf(tx, successor)
+			next, err := isMember(tx, team, successor)
 			if err != nil {
 				return err
 			}
-			if successor == target || next != team {
+			if successor == target || !next {
 				return Error("เลือกหัวหน้าทีมคนใหม่ก่อน")
+			}
+			if other, err := id(tx, `SELECT id FROM teams WHERE captain_id = $1`, successor); err != nil {
+				return err
+			} else if other != 0 {
+				return errOneCaptain
 			}
 			if _, err := tx.Exec(`UPDATE teams SET captain_id = $1 WHERE id = $2`, successor, team); err != nil {
 				return err
 			}
 		}
-		_, err = tx.Exec(`DELETE FROM team_members WHERE user_id = $1`, target)
+		_, err = tx.Exec(`DELETE FROM team_members WHERE user_id = $1 AND team_id = $2`, target, team)
 		return err
 	})
 }
 
 func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
-	o := Overview{Me: me, Requests: []Request{}, Open: []Team{}}
+	o := Overview{Me: me, Requests: []Request{}, Open: []Team{}, Teams: []*Team{}}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.id, t.name, t.captain_id, t.recruiting, u.id, u.name
 		FROM teams t JOIN team_members m ON m.team_id = t.id JOIN users u ON u.id = m.user_id
-		WHERE t.id = (SELECT team_id FROM team_members WHERE user_id = $1)`, me.ID)
+		WHERE t.id IN (SELECT team_id FROM team_members WHERE user_id = $1)
+		ORDER BY t.id, u.id`, me.ID)
 	if err != nil {
 		return o, err
 	}
@@ -278,10 +289,11 @@ func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
 		if err := rows.Scan(&t.ID, &t.Name, &t.CaptainID, &t.Recruiting, &u.ID, &u.Name); err != nil {
 			return o, err
 		}
-		if o.Team == nil {
-			o.Team = &t
+		if n := len(o.Teams); n == 0 || o.Teams[n-1].ID != t.ID {
+			o.Teams = append(o.Teams, &t)
 		}
-		o.Team.Members = append(o.Team.Members, u)
+		last := o.Teams[len(o.Teams)-1]
+		last.Members = append(last.Members, u)
 	}
 	if err := rows.Err(); err != nil {
 		return o, err
@@ -302,13 +314,14 @@ func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
 		}
 		o.Requests = append(o.Requests, r)
 	}
-	if err := reqs.Err(); err != nil || o.Team != nil {
+	if err := reqs.Err(); err != nil {
 		return o, err
 	}
 
 	open, err := s.db.QueryContext(ctx, `SELECT id, name FROM teams
 		WHERE recruiting AND (SELECT count(*) FROM team_members WHERE team_id = teams.id) < $1
-		ORDER BY id`, MaxSize)
+		AND id NOT IN (SELECT team_id FROM team_members WHERE user_id = $2)
+		ORDER BY id`, MaxSize, me.ID)
 	if err != nil {
 		return o, err
 	}
@@ -323,15 +336,34 @@ func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
 	return o, open.Err()
 }
 
-// Mine returns the user's team (0 if none) and whether the user is captain.
-func (s *Service) Mine(ctx context.Context, user int64) (team int64, captain bool, err error) {
-	err = s.db.QueryRowContext(ctx, `
+// Memberships lists the user's team ids, oldest first, and the one they captain.
+func (s *Service) Memberships(ctx context.Context, user int64) (ids []int64, captainOf int64, err error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.id, t.captain_id = $1 FROM team_members m JOIN teams t ON t.id = m.team_id
-		WHERE m.user_id = $1`, user).Scan(&team, &captain)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		WHERE m.user_id = $1 ORDER BY t.id`, user)
+	if err != nil {
+		return nil, 0, err
 	}
-	return team, captain, err
+	defer rows.Close()
+	for rows.Next() {
+		var team int64
+		var captain bool
+		if err := rows.Scan(&team, &captain); err != nil {
+			return nil, 0, err
+		}
+		ids = append(ids, team)
+		if captain {
+			captainOf = team
+		}
+	}
+	return ids, captainOf, rows.Err()
+}
+
+// Available counts members of team who are not also in the opposing team (0 if none).
+func (s *Service) Available(ctx context.Context, team, opponent int64) (n int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM team_members WHERE team_id = $1
+		AND user_id NOT IN (SELECT user_id FROM team_members WHERE team_id = $2)`, team, opponent).Scan(&n)
+	return n, err
 }
 
 // All returns member counts and names of every team, keyed by id.
