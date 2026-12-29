@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useLive } from "./live";
+import { request } from "./ui";
 
 type User = { id: number; name: string };
 type Team = { id: number; name: string; captainId: number; recruiting: boolean; members: User[] };
@@ -7,37 +8,40 @@ type Request = { id: number; userId: number; kind: "invite" | "request"; teamNam
 type Overview = { me: User; team: Team | null; requests: Request[]; open: Team[] };
 
 export default function TeamPanel() {
-  const [data, setData] = useState<Overview | null>(null);
+  const [data, setData] = useState<Overview | null>();
   const [text, setText] = useState("");
-  const [error, setError] = useState("");
   const [successor, setSuccessor] = useState(0);
 
   async function load() {
-    const res = await fetch("/api/me");
-    setData(res.ok ? await res.json() : null);
+    try {
+      const res = await fetch("/api/me");
+      setData(res.ok ? await res.json() : null);
+    } catch {
+      // App shows the connection error.
+    }
   }
-
   useLive(load);
 
   async function send(path: string, body: object = {}, method = "POST") {
-    const res = await fetch(`/api/${path}`, { method, body: JSON.stringify(body) });
-    setError(res.ok ? "" : await res.text());
-    if (res.ok) setText("");
+    if (await request(path, body, method)) setText("");
     await load();
   }
 
-  const input = (placeholder: string) => (
-    <input value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder} />
+  const field = (label: string, action: string, path: string) => (
+    <form className="row" onSubmit={(e) => { e.preventDefault(); send(path, { name: text }); }}>
+      <input aria-label={label} placeholder={label} maxLength={40} value={text} onChange={(e) => setText(e.target.value)} />
+      <button className="btn primary" disabled={!text.trim()}>{action}</button>
+    </form>
   );
+
+  if (data === undefined) return <div className="card skeleton muted">กำลังโหลด…</div>;
 
   if (!data) {
     return (
-      <section>
-        <p><a href="/api/auth/line/login">เข้าสู่ระบบด้วย LINE</a></p>
-        <h2>Login (ทดสอบ)</h2>
-        {input("ชื่อผู้ใช้")}
-        <button onClick={() => send("login", { name: text })}>เข้าสู่ระบบ</button>
-        <p role="alert">{error}</p>
+      <section className="card">
+        <h2>เข้าสู่ระบบเพื่อต่อคิว</h2>
+        <a className="btn primary" href="/api/auth/line/login">เข้าสู่ระบบด้วย LINE</a>
+        {import.meta.env.DEV && field("ชื่อทดสอบ", "login ทดสอบ", "login")}
       </section>
     );
   }
@@ -46,55 +50,59 @@ export default function TeamPanel() {
   const captain = team?.captainId === me.id;
 
   return (
-    <section>
-      <p>{me.name} (รหัส #{me.id}) <button onClick={() => send("logout")}>ออกจากระบบ</button></p>
-      <p role="alert">{error}</p>
+    <section className="card">
+      <div className="row between">
+        <p>{me.name} <span className="muted">#{me.id}</span></p>
+        <button className="btn" onClick={() => send("logout")}>ออกจากระบบ</button>
+      </div>
 
       {team ? (
         <>
           <h2>ทีม {team.name} ({team.members.length}/3)</h2>
-          <ul>
-            {team.members.map((m) => (
-              <li key={m.id}>
-                {m.name} {m.id === team.captainId && "(หัวหน้า)"}{" "}
-                {(captain || m.id === me.id) && (
-                  <button onClick={() => send(`members/${m.id}`, { successor }, "DELETE")}>
-                    {m.id !== me.id ? "เตะออก" : team.members.length === 1 ? "ยุบทีม" : "ออกจากทีม"}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+          {team.members.map((m) => (
+            <div key={m.id} className="row between">
+              <span>{m.name} {m.id === team.captainId && "👑"}</span>
+              {(captain || m.id === me.id) && (
+                <button className="btn danger" onClick={() =>
+                  window.confirm("ยืนยันการนำออกจากทีม?") && send(`members/${m.id}`, { successor }, "DELETE")}>
+                  {m.id !== me.id ? "เตะออก" : team.members.length === 1 ? "ยุบทีม" : "ออกจากทีม"}
+                </button>
+              )}
+            </div>
+          ))}
           {captain && team.members.length > 1 && (
-            <p>
-              ถ้าจะออก ให้เลือกหัวหน้าคนใหม่{" "}
+            <label className="row">
+              หัวหน้าคนใหม่ (ถ้าจะออก)
               <select value={successor} onChange={(e) => setSuccessor(Number(e.target.value))}>
                 <option value={0}>- เลือก -</option>
                 {team.members.filter((m) => m.id !== me.id).map((m) => (
                   <option key={m.id} value={m.id}>{m.name}</option>
                 ))}
               </select>
-            </p>
+            </label>
           )}
-          {captain && (
+          {captain && team.members.length < 3 && (
             <>
-              <label>
-                <input type="checkbox" checked={team.recruiting}
+              <label className="row">
+                <input type="checkbox" style={{ flex: "none" }} checked={team.recruiting}
                   onChange={(e) => send("teams/recruiting", { on: e.target.checked })} />
                 ประกาศหาสมาชิก
               </label>
-              <p>{input("ชื่อ หรือ #รหัส ที่จะชวน")}
-                <button onClick={() => send("teams/invite", { name: text })}>ชวน</button></p>
+              {field("ชื่อ หรือ #รหัส", "ชวน", "teams/invite")}
             </>
           )}
         </>
       ) : (
         <>
-          <p>{input("ชื่อทีมใหม่")}
-            <button onClick={() => send("teams", { name: text })}>สร้างทีม</button></p>
+          <h2>ยังไม่มีทีม</h2>
+          {field("ชื่อทีมใหม่", "สร้างทีม", "teams")}
           <h3>ทีมที่หาสมาชิก</h3>
+          {open.length === 0 && <p className="muted">ยังไม่มีทีมประกาศ</p>}
           {open.map((t) => (
-            <p key={t.id}>{t.name} <button onClick={() => send(`teams/${t.id}/join`)}>ขอเข้าทีม</button></p>
+            <div key={t.id} className="row between">
+              <span>{t.name}</span>
+              <button className="btn" onClick={() => send(`teams/${t.id}/join`)}>ขอเข้าทีม</button>
+            </div>
           ))}
         </>
       )}
@@ -103,11 +111,13 @@ export default function TeamPanel() {
         const mine = r.userId === me.id;
         const canAccept = r.kind === "invite" ? mine : !mine;
         return (
-          <p key={r.id}>
-            {r.kind === "invite" ? `ชวน ${r.userName} เข้าทีม ${r.teamName}` : `${r.userName} ขอเข้าทีม ${r.teamName}`}{" "}
-            {canAccept && <button onClick={() => send(`requests/${r.id}`, { accept: true })}>รับ</button>}
-            <button onClick={() => send(`requests/${r.id}`, { accept: false })}>{canAccept ? "ปฏิเสธ" : "ยกเลิก"}</button>
-          </p>
+          <div key={r.id} className="side">
+            <p>{r.kind === "invite" ? `ชวน ${r.userName} เข้าทีม ${r.teamName}` : `${r.userName} ขอเข้าทีม ${r.teamName}`}</p>
+            <div className="row">
+              {canAccept && <button className="btn primary" onClick={() => send(`requests/${r.id}`, { accept: true })}>รับ</button>}
+              <button className="btn" onClick={() => send(`requests/${r.id}`, { accept: false })}>{canAccept ? "ปฏิเสธ" : "ยกเลิก"}</button>
+            </div>
+          </div>
         );
       })}
     </section>

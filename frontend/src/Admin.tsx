@@ -12,28 +12,28 @@ export default function Admin({ court, queued, banned, name, send }: Props) {
   }
 
   return (
-    <section>
-      <h2>Admin</h2>
+    <details className="card">
+      <summary>เมนู Admin</summary>
       {court.map((id) => (
-        <p key={id}>
+        <p key={id} className="row">
           {name(id)}{" "}
-          <button onClick={() => send("admin/checkin", id)}>check-in แทน</button>
-          <button disabled={court.length < 2} onClick={() => send("admin/finish", id)}>ให้แพ้</button>
-          <button onClick={() => remove(id)}>เอาออก</button>
+          <button className="btn" onClick={() => send("admin/checkin", id)}>check-in แทน</button>
+          <button className="btn" disabled={court.length < 2} onClick={() => send("admin/finish", id)}>ให้แพ้</button>
+          <button className="btn" onClick={() => remove(id)}>เอาออก</button>
         </p>
       ))}
       {queued.map((id) => (
-        <p key={id}>
+        <p key={id} className="row">
           คิว: {name(id)}{" "}
-          <button onClick={() => send("admin/front", id)}>ขึ้นหัวคิว</button>
-          <button onClick={() => remove(id)}>เอาออก</button>
+          <button className="btn" onClick={() => send("admin/front", id)}>ขึ้นหัวคิว</button>
+          <button className="btn" onClick={() => remove(id)}>เอาออก</button>
         </p>
       ))}
       {banned.map((id) => (
-        <p key={id}>
-          ถูกแบน: {name(id)} <button onClick={() => send("admin/unban", id)}>ปลดแบน</button>
+        <p key={id} className="row">
+          ถูกแบน: {name(id)} <button className="btn" onClick={() => send("admin/unban", id)}>ปลดแบน</button>
         </p>
       ))}
-    </section>
+    </details>
   );
 }
