@@ -36,6 +36,7 @@ export default function TeamPanel() {
   if (!data) {
     return (
       <section>
+        <p><a href="/api/auth/line/login">เข้าสู่ระบบด้วย LINE</a></p>
         <h2>Login (ทดสอบ)</h2>
         {input("ชื่อผู้ใช้")}
         <button onClick={() => send("login", { name: text })}>เข้าสู่ระบบ</button>
@@ -49,7 +50,7 @@ export default function TeamPanel() {
 
   return (
     <section>
-      <p>{me.name} <button onClick={() => send("logout")}>ออกจากระบบ</button></p>
+      <p>{me.name} (รหัส #{me.id}) <button onClick={() => send("logout")}>ออกจากระบบ</button></p>
       <p role="alert">{error}</p>
 
       {team ? (
@@ -85,7 +86,7 @@ export default function TeamPanel() {
                   onChange={(e) => send("teams/recruiting", { on: e.target.checked })} />
                 ประกาศหาสมาชิก
               </label>
-              <p>{input("ชื่อผู้ใช้ที่จะชวน")}
+              <p>{input("ชื่อ หรือ #รหัส ที่จะชวน")}
                 <button onClick={() => send("teams/invite", { name: text })}>ชวน</button></p>
             </>
           )}

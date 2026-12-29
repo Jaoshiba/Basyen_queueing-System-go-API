@@ -43,6 +43,16 @@ func (s *sessions) user(r *http.Request) (team.User, bool) {
 	return u, ok
 }
 
+// start creates a session and sets its cookie.
+func (s *sessions) start(w http.ResponseWriter, u team.User) {
+	token := rand.Text()
+	s.mu.Lock()
+	s.users[token] = u
+	s.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/",
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+}
+
 func reply(w http.ResponseWriter, err error) {
 	var rule team.Error
 	switch {
@@ -125,12 +135,7 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 			reply(w, err)
 			return
 		}
-		token := rand.Text()
-		s.mu.Lock()
-		s.users[token] = u
-		s.mu.Unlock()
-		http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/",
-			HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		s.start(w, u)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -190,5 +195,6 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 		})
 	}))
 	s.authed = authed
+	lineLogin(mux, s, teams)
 	return s
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 )
 
@@ -157,12 +158,9 @@ func (s *Service) Invite(ctx context.Context, captain int64, name string) error 
 		if err != nil {
 			return err
 		}
-		user, err := id(tx, `SELECT id FROM users WHERE line_id = $1`, "dev:"+strings.ToLower(name))
+		user, err := findUser(tx, name)
 		if err != nil {
 			return err
-		}
-		if user == 0 {
-			return Error("ไม่พบผู้ใช้ (ต้องเคย login ก่อน)")
 		}
 		if current, err := teamOf(tx, user); err != nil {
 			return err
@@ -367,4 +365,37 @@ func (s *Service) Reset() error {
 func (s *Service) IsAdmin(ctx context.Context, user int64) (ok bool, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT role = 'admin' FROM users WHERE id = $1`, user).Scan(&ok)
 	return ok, err
+}
+
+// LoginLINE creates or updates the user for a verified LINE account.
+func (s *Service) LoginLINE(ctx context.Context, sub, name string) (u User, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		INSERT INTO users (line_id, name) VALUES ('line:' || $1::text, $2)
+		ON CONFLICT (line_id) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id, name`, sub, name).Scan(&u.ID, &u.Name)
+	return u, err
+}
+
+// findUser accepts "#12" (user code) or a display name.
+func findUser(tx *sql.Tx, text string) (int64, error) {
+	query, arg := `lower(name) = lower($1)`, any(text)
+	if code, ok := strings.CutPrefix(text, "#"); ok {
+		n, err := strconv.ParseInt(code, 10, 64)
+		if err != nil {
+			return 0, Error("รหัสผู้ใช้ไม่ถูกต้อง")
+		}
+		query, arg = `id = $1`, n
+	}
+	var count, user int64
+	err := tx.QueryRow(`SELECT count(*), coalesce(min(id), 0) FROM users WHERE `+query, arg).Scan(&count, &user)
+	if err != nil {
+		return 0, err
+	}
+	if count == 0 {
+		return 0, Error("ไม่พบผู้ใช้ (ต้องเคย login ก่อน)")
+	}
+	if count > 1 {
+		return 0, Error("มีชื่อซ้ำ ให้ใช้รหัส เช่น #12")
+	}
+	return user, nil
 }
