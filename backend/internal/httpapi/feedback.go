@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"basyen/internal/team"
@@ -42,19 +45,37 @@ func sendDiscord(webhookURL, content string) {
 		log.Print("feedback discord: ", err)
 		return
 	}
-	req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(body))
-	if err != nil {
-		log.Print("feedback discord: ", err)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(body))
+		if err != nil {
+			log.Print("feedback discord: ", err)
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+
+		res, err := lineClient.Do(req)
+		if err != nil {
+			log.Print("feedback discord: ", err)
+			return
+		}
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		res.Body.Close()
+
+		if res.StatusCode >= 200 && res.StatusCode < 300 {
+			return
+		}
+		if res.StatusCode == http.StatusTooManyRequests && attempt == 0 {
+			wait := 2 * time.Second
+			if ra := res.Header.Get("Retry-After"); ra != "" {
+				if sec, err := strconv.ParseFloat(ra, 64); err == nil && sec > 0 && sec <= 15 {
+					wait = time.Duration(sec * float64(time.Second))
+				}
+			}
+			time.Sleep(wait)
+			continue
+		}
+		log.Printf("feedback discord: %s (%s)", res.Status, strings.TrimSpace(string(msg)))
 		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := lineClient.Do(req) // shared client with a timeout
-	if err != nil {
-		log.Print("feedback discord: ", err)
-		return
-	}
-	defer res.Body.Close()
-	if res.StatusCode >= 300 {
-		log.Print("feedback discord: ", res.Status)
 	}
 }
