@@ -1,0 +1,3611 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+backend/
+  cmd/
+    server/
+      main.go
+  internal/
+    domain/
+      queue/
+        admin.go
+        engine_test.go
+        engine.go
+        remove.go
+        snapshot.go
+        turn_test.go
+        turn.go
+        view.go
+    httpapi/
+      accounts.go
+      admin.go
+      events.go
+      feedback.go
+      line.go
+      protect_test.go
+      protect.go
+      router.go
+    match/
+      match_test.go
+      match.go
+      persist_test.go
+      persist.go
+      result_test.go
+      result.go
+      rules_test.go
+      rules.go
+      turn.go
+    store/
+      postgres.go
+    team/
+      feedback.go
+      loan.go
+      session.go
+      team.go
+  migrations/
+    001_init.sql
+  go.mod
+frontend/
+  src/
+    Admin.tsx
+    App.tsx
+    Feedback.tsx
+    live.ts
+    main.tsx
+    QueueActions.tsx
+    styles.css
+    Team.tsx
+    ui.tsx
+    vite-env.d.ts
+  index.html
+  package.json
+  tsconfig.json
+  vite.config.ts
+.dockerignore
+.env.example
+.gitignore
+basyen-qr.png
+docker-compose.prod.yml
+docker-compose.yml
+Dockerfile
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="backend/internal/domain/queue/admin.go">
+package queue
+
+import "slices"
+
+// Kick removes a team wherever it is, including from the court.
+func (e *Engine) Kick(id string) error {
+	if !e.Has(id) {
+		return ErrNotFound
+	}
+	if i := e.slot(id); i >= 0 {
+		e.Court[i] = nil
+	}
+	e.Remove(id)
+	return nil
+}
+
+// Front moves a queued team to the head of its queue.
+func (e *Engine) Front(id string) error {
+	for _, q := range []*[]*Team{&e.New, &e.Old} {
+		if i := slices.IndexFunc(*q, func(t *Team) bool { return t.ID == id }); i >= 0 {
+			t := (*q)[i]
+			*q = slices.Insert(slices.Delete(*q, i, i+1), 0, t)
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+</file>
+
+<file path="backend/internal/domain/queue/engine_test.go">
+package queue
+
+import "testing"
+
+func setup(ids ...string) *Engine {
+	e := New()
+	for _, id := range ids {
+		e.Join(id)
+	}
+	return e
+}
+
+func play(t *testing.T, e *Engine, loser string) {
+	t.Helper()
+	for _, c := range e.Court {
+		if c != nil {
+			e.CheckIn(c.ID)
+		}
+	}
+	if err := e.Finish(loser); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func court(t *testing.T, e *Engine, a, b string) {
+	t.Helper()
+	got := map[string]bool{}
+	for _, c := range e.Court {
+		if c != nil {
+			got[c.ID] = true
+		}
+	}
+	if !got[a] || !got[b] {
+		t.Fatalf("court = %v, want %s and %s", got, a, b)
+	}
+}
+
+func TestSingleLossCallsNewWhenNoOtherOld(t *testing.T) {
+	e := setup("A", "B", "C")
+	play(t, e, "B")
+	court(t, e, "A", "C")
+}
+
+func TestSingleLossCallsOldFirst(t *testing.T) {
+	e := setup("A", "B", "C", "D")
+	play(t, e, "B") // A-C
+	play(t, e, "A") // C stays, B (old) before D (new)
+	court(t, e, "C", "B")
+}
+
+func TestChampionLeavesThenReturnsFirst(t *testing.T) {
+	e := setup("A", "B", "C", "D", "E")
+	play(t, e, "B") // A-C
+	play(t, e, "C") // A champion; B (old) + D (new)
+	court(t, e, "B", "D")
+	play(t, e, "D") // champion called first
+	court(t, e, "B", "A")
+}
+
+func TestOnlyTwoTeamsRematch(t *testing.T) {
+	e := setup("A", "B")
+	play(t, e, "B")
+	play(t, e, "B")
+	court(t, e, "A", "B")
+}
+
+func TestNewBonusOnEmptyCourt(t *testing.T) {
+	e := setup("A", "B", "C", "D", "E", "F")
+	e.newBonus = true
+	e.Court = [2]*Team{}
+	e.Old = []*Team{{ID: "X", Ready: true, Played: true}}
+	e.fill(true)
+	court(t, e, "C", "D")
+}
+
+func TestSkipTwiceRemoves(t *testing.T) {
+	e := setup("A", "B", "C")
+	if err := e.Skip("B"); err != nil {
+		t.Fatal(err)
+	}
+	court(t, e, "A", "C")
+	e.Skip("C") // B returns
+	e.Skip("B")
+	if _, ok := e.teams["B"]; ok {
+		t.Fatal("B should be removed")
+	}
+}
+</file>
+
+<file path="backend/internal/domain/queue/remove.go">
+package queue
+
+import "slices"
+
+// IDs lists every registered team.
+func (e *Engine) IDs() (out []string) {
+	for id := range e.teams {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Remove takes a team that is not on court out of the system.
+func (e *Engine) Remove(id string) {
+	if e.slot(id) >= 0 {
+		return
+	}
+	same := func(t *Team) bool { return t.ID == id }
+	e.New = slices.DeleteFunc(e.New, same)
+	e.Old = slices.DeleteFunc(e.Old, same)
+	if e.Champ != nil && e.Champ.ID == id {
+		e.Champ = nil
+	}
+	delete(e.teams, id)
+	delete(e.round, id)
+	e.fill(true)
+	e.settle()
+}
+</file>
+
+<file path="backend/internal/domain/queue/snapshot.go">
+package queue
+
+import "encoding/json"
+
+type snapshot struct {
+	Court    [2]*Team
+	New, Old []*Team
+	Champ    *Team
+	Rested   bool
+	Round    map[string]bool
+	NewBonus bool
+}
+
+// Snapshot serialises the whole engine state.
+func (e *Engine) Snapshot() ([]byte, error) {
+	return json.Marshal(snapshot{e.Court, e.New, e.Old, e.Champ, e.rested, e.round, e.newBonus})
+}
+
+// Restore rebuilds an engine from Snapshot output.
+func Restore(data []byte) (*Engine, error) {
+	var s snapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, err
+	}
+	e := &Engine{
+		Court: s.Court, New: s.New, Old: s.Old, Champ: s.Champ,
+		rested: s.Rested, round: s.Round, newBonus: s.NewBonus,
+		teams: map[string]*Team{},
+	}
+	all := append([]*Team{s.Court[0], s.Court[1], s.Champ}, s.New...)
+	for _, t := range append(all, s.Old...) {
+		if t != nil {
+			e.teams[t.ID] = t
+		}
+	}
+	return e, nil
+}
+</file>
+
+<file path="backend/internal/domain/queue/turn_test.go">
+package queue
+
+import "testing"
+
+func TestDeferAndSwap(t *testing.T) {
+	e := setup("A", "B", "C", "D", "E")
+	if err := e.Defer("B"); err != nil {
+		t.Fatal(err)
+	}
+	court(t, e, "A", "C")
+	if e.New[0].ID != "B" {
+		t.Fatal("B should be next")
+	}
+	if err := e.Swap("B", "E"); err != nil || e.New[0].ID != "E" {
+		t.Fatal("swap failed", err)
+	}
+}
+</file>
+
+<file path="backend/internal/domain/queue/turn.go">
+package queue
+
+import (
+	"errors"
+	"slices"
+)
+
+var ErrNoNext = errors.New("ไม่มีทีมต่อจากนี้ในคิวเดียวกัน")
+
+// Defer lets the next team of the same queue play first, with no penalty.
+func (e *Engine) Defer(id string) error {
+	if i := e.slot(id); i >= 0 {
+		t := e.Court[i]
+		if t.CheckedIn {
+			return ErrNotReady
+		}
+		q := &e.New
+		if t.Played {
+			q = &e.Old
+		}
+		next := e.take(q)
+		if next == nil {
+			return ErrNoNext
+		}
+		e.Court[i] = next
+		*q = slices.Insert(*q, 0, t)
+		return nil
+	}
+	for _, q := range [][]*Team{e.New, e.Old} {
+		if i := slices.IndexFunc(q, func(t *Team) bool { return t.ID == id }); i >= 0 {
+			if i+1 >= len(q) {
+				return ErrNoNext
+			}
+			q[i], q[i+1] = q[i+1], q[i]
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+// Swap trades places with a team further back in the same queue.
+func (e *Engine) Swap(id, other string) error {
+	for _, q := range [][]*Team{e.New, e.Old} {
+		i := slices.IndexFunc(q, func(t *Team) bool { return t.ID == id })
+		j := slices.IndexFunc(q, func(t *Team) bool { return t.ID == other })
+		if i >= 0 && j > i {
+			q[i], q[j] = q[j], q[i]
+			return nil
+		}
+	}
+	return ErrNoNext
+}
+
+// Uncheck makes a team on court check in again.
+func (e *Engine) Uncheck(id string) {
+	if i := e.slot(id); i >= 0 {
+		e.Court[i].CheckedIn = false
+	}
+}
+</file>
+
+<file path="backend/internal/httpapi/admin.go">
+package httpapi
+
+import (
+	"log"
+	"net/http"
+
+	"basyen/internal/match"
+	"basyen/internal/team"
+)
+
+func admin(mux *http.ServeMux, s *sessions, teams *team.Service, m *match.Service) {
+	actions := map[string]func(string) error{
+		"finish":  m.AdminFinish,
+		"checkin": m.AdminCheckIn,
+		"remove":  m.AdminRemove,
+		"front":   m.AdminFront,
+		"unban":   m.AdminUnban,
+	}
+	for name, do := range actions {
+		mux.HandleFunc("POST /api/admin/"+name, s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+			ok, err := teams.IsAdmin(r.Context(), me.ID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return team.Error("เฉพาะ admin")
+			}
+			err = do(in.Name)
+			log.Printf("admin user=%d action=%s team=%q err=%v", me.ID, name, in.Name, err)
+			return err
+		}))
+	}
+}
+</file>
+
+<file path="backend/internal/httpapi/events.go">
+package httpapi
+
+import (
+	"io"
+	"net/http"
+	"sync"
+	"time"
+)
+
+const maxListeners = 500
+
+// hub tells connected browsers that something changed. It sends no data,
+// so each browser reloads only what its own session may see.
+type hub struct {
+	mu        sync.Mutex
+	listeners map[chan struct{}]bool
+}
+
+func newHub() *hub { return &hub{listeners: map[chan struct{}]bool{}} }
+
+func (h *hub) notify() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.listeners {
+		select {
+		case ch <- struct{}{}:
+		default: // a signal is already waiting
+		}
+	}
+}
+
+func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming not supported", http.StatusInternalServerError)
+		return
+	}
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	if len(h.listeners) >= maxListeners {
+		h.mu.Unlock()
+		http.Error(w, "too many connections", http.StatusServiceUnavailable)
+		return
+	}
+	h.listeners[ch] = true
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.listeners, ch)
+		h.mu.Unlock()
+	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+
+	message := "data: change\n\n" // also sent on every (re)connect
+	for {
+		if _, err := io.WriteString(w, message); err != nil {
+			return
+		}
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			message = "data: change\n\n"
+		case <-heartbeat.C:
+			message = ": ping\n\n"
+		}
+	}
+}
+
+// statusWriter remembers the response status.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+</file>
+
+<file path="backend/internal/httpapi/protect_test.go">
+package httpapi
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLimiterResetsEachMinute(t *testing.T) {
+	l, now := &limiter{}, time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for range perMinute {
+		if !l.allow("a", now) {
+			t.Fatal("blocked too early")
+		}
+	}
+	if l.allow("a", now) || !l.allow("b", now) || !l.allow("a", now.Add(time.Minute)) {
+		t.Fatal("wrong limit")
+	}
+}
+</file>
+
+<file path="backend/internal/httpapi/protect.go">
+package httpapi
+
+import (
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Generous, because everyone at the court may share one Wi-Fi address.
+const perMinute = 300
+
+type limiter struct {
+	mu     sync.Mutex
+	window time.Time
+	count  map[string]int
+}
+
+func (l *limiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w := now.Truncate(time.Minute); !w.Equal(l.window) {
+		l.window, l.count = w, map[string]int{}
+	}
+	l.count[key]++
+	return l.count[key] <= perMinute
+}
+
+// clientIP trusts X-Forwarded-For only behind a proxy that appends to it.
+func clientIP(r *http.Request, trustProxy bool) string {
+	if f := r.Header.Get("X-Forwarded-For"); trustProxy && f != "" {
+		parts := strings.Split(f, ",")
+		return strings.TrimSpace(parts[len(parts)-1])
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// Protect adds headers, rate limiting, a cross-site check and static files.
+func Protect(api http.Handler, staticDir string, trustProxy bool) http.Handler {
+	l := &limiter{}
+	files := http.FileServer(http.Dir(staticDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			if staticDir == "" {
+				http.NotFound(w, r)
+				return
+			}
+			files.ServeHTTP(w, r)
+			return
+		}
+		limited := r.Method != http.MethodGet || strings.HasPrefix(r.URL.Path, "/api/auth/")
+		if limited && !l.allow(clientIP(r, trustProxy), time.Now()) {
+			http.Error(w, "กดถี่เกินไป รอสักครู่", http.StatusTooManyRequests)
+			return
+		}
+		if r.Method != http.MethodGet && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		api.ServeHTTP(w, r)
+	})
+}
+</file>
+
+<file path="backend/internal/match/persist_test.go">
+package match
+
+import (
+	"errors"
+	"slices"
+	"testing"
+)
+
+type memory struct {
+	data []byte
+	fail bool
+}
+
+func (m *memory) Load() ([]byte, error) { return m.data, nil }
+
+func (m *memory) Save(d []byte) error {
+	if m.fail {
+		return errors.New("db down")
+	}
+	m.data = d
+	return nil
+}
+
+func TestStateSurvivesRestartAndRollsBack(t *testing.T) {
+	m := &memory{}
+	s, _ := Open(m)
+	for _, id := range []string{"A", "B", "C"} {
+		s.Join(id)
+	}
+	s, err := Open(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := s.State()
+	if !slices.Equal(st.Court, []string{"A", "B"}) || !slices.Equal(st.New, []string{"C"}) {
+		t.Fatalf("restored %+v", st.View)
+	}
+	m.fail = true
+	if s.Join("D") == nil || len(s.State().New) != 1 {
+		t.Fatal("failed save must not change the state")
+	}
+}
+</file>
+
+<file path="backend/internal/match/result_test.go">
+package match
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestResultVoteAndAdminRemove(t *testing.T) {
+	s := New()
+	for _, id := range []string{"1", "2", "3", "4"} {
+		s.Join(id)
+	}
+	s.CheckIn("1")
+	s.CheckIn("2")
+	if s.VoteResult("2", "1") != ErrBadVoter {
+		t.Fatal("a playing team must not vote")
+	}
+	s.VoteResult("2", "3")
+	if !slices.Contains(s.State().Court, "2") {
+		t.Fatal("ended with one vote")
+	}
+	s.VoteResult("2", "4")
+	if c := s.State().Court; !slices.Equal(c, []string{"1", "3"}) {
+		t.Fatalf("court = %v", c)
+	}
+	if err := s.AdminRemove("3"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(s.State().Court, "3") {
+		t.Fatal("team 3 should be gone")
+	}
+}
+</file>
+
+<file path="backend/internal/match/rules_test.go">
+package match
+
+import (
+	"testing"
+	"time"
+)
+
+func TestConfirmAndDailyReset(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, thai)
+	s := New()
+	s.now = func() time.Time { return now }
+	noop := func() error { return nil }
+	s.Tick(noop)
+	s.Join("1")
+	s.Join("2")
+	s.Arrive("1")
+	if s.Confirm("1", "1") != ErrSelf {
+		t.Fatal("a team must not confirm itself")
+	}
+	if err := s.Confirm("1", "2"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(24 * time.Hour)
+	s.Tick(noop)
+	if len(s.State().Court) != 0 {
+		t.Fatal("new day must be empty")
+	}
+}
+</file>
+
+<file path="backend/internal/match/turn.go">
+package match
+
+func (s *Service) Defer(id string) error {
+	return s.do(func() error {
+		if err := s.engine.Defer(id); err != nil {
+			return err
+		}
+		s.endLoans([]string{id})
+		return nil
+	})
+}
+
+func (s *Service) Swap(id, other string) error {
+	return s.do(func() error { return s.engine.Swap(id, other) })
+}
+
+// finish ends a game. Borrowed players leave, so a team that borrowed checks in again.
+func (s *Service) finish(loser string) error {
+	players := s.engine.View().Court
+	if err := s.engine.Finish(loser); err != nil {
+		return err
+	}
+	s.endLoans(players)
+	return nil
+}
+
+func (s *Service) endLoans(ids []string) {
+	if s.EndLoans == nil {
+		return
+	}
+	for _, id := range s.EndLoans(ids) {
+		s.engine.Uncheck(id)
+	}
+}
+</file>
+
+<file path="backend/internal/team/feedback.go">
+package team
+
+import "context"
+
+// AddFeedback saves the message, at most one per user per minute.
+// It returns how many messages arrived in the last 24 hours.
+func (s *Service) AddFeedback(ctx context.Context, user int64, message string) (today int, err error) {
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO feedback (user_id, message)
+		SELECT $1::bigint, $2::text WHERE NOT EXISTS (
+			SELECT 1 FROM feedback WHERE user_id = $1 AND created_at > now() - interval '1 minute')`,
+		user, message)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, err
+	} else if n == 0 {
+		return 0, Error("เพิ่งส่งไป รอ 1 นาทีแล้วส่งใหม่")
+	}
+	err = s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM feedback WHERE created_at > now() - interval '24 hours'`).Scan(&today)
+	return today, err
+}
+</file>
+
+<file path="backend/internal/team/loan.go">
+package team
+
+import (
+	"context"
+	"database/sql"
+	"log"
+	"strconv"
+)
+
+// Borrow adds the user to a short team for one game.
+func (s *Service) Borrow(ctx context.Context, user, team int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		found, err := id(tx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, team)
+		if err != nil {
+			return err
+		}
+		if found == 0 {
+			return errNotFound
+		}
+		if in, err := isMember(tx, team, user); err != nil {
+			return err
+		} else if in {
+			return errInTeam
+		}
+		n, err := id(tx, `SELECT count(*) FROM team_members WHERE team_id = $1`, team)
+		if err != nil {
+			return err
+		}
+		if n >= MaxSize {
+			return errFull
+		}
+		_, err = tx.Exec(`INSERT INTO team_members (team_id, user_id, loan) VALUES ($1, $2, true)`, team, user)
+		return err
+	})
+}
+
+// EndLoans removes borrowed players and returns the teams that lost one.
+func (s *Service) EndLoans(ids []string) (changed []string) {
+	for _, key := range ids {
+		team, err := strconv.ParseInt(key, 10, 64)
+		if err != nil {
+			continue
+		}
+		res, err := s.db.Exec(`DELETE FROM team_members WHERE team_id = $1 AND loan`, team)
+		if err != nil {
+			log.Print("end loans: ", err)
+			continue
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = append(changed, key)
+		}
+	}
+	return changed
+}
+
+func (s *Service) IsLoan(ctx context.Context, team, user int64) (ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM team_members
+		WHERE team_id = $1 AND user_id = $2 AND loan)`, team, user).Scan(&ok)
+	return ok, err
+}
+</file>
+
+<file path="backend/migrations/001_init.sql">
+CREATE TABLE users (
+  id BIGSERIAL PRIMARY KEY,
+  line_id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'player' CHECK (role IN ('player','admin'))
+);
+CREATE TABLE teams (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  captain_id BIGINT NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'forming',
+  recruiting BOOLEAN NOT NULL DEFAULT false
+);
+CREATE TABLE team_members (
+  team_id BIGINT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  user_id BIGINT NOT NULL UNIQUE REFERENCES users(id),
+  PRIMARY KEY (team_id, user_id)
+);
+CREATE TABLE join_requests (
+  id BIGSERIAL PRIMARY KEY,
+  team_id BIGINT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  user_id BIGINT NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK (kind IN ('invite','request')),
+  status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE courts (
+  id BIGSERIAL PRIMARY KEY,
+  engine_state JSONB NOT NULL DEFAULT '{}',
+  version BIGINT NOT NULL DEFAULT 0
+);
+CREATE TABLE matches (
+  id BIGSERIAL PRIMARY KEY,
+  court_id BIGINT NOT NULL REFERENCES courts(id),
+  team_a BIGINT NOT NULL REFERENCES teams(id),
+  team_b BIGINT REFERENCES teams(id),
+  winner_id BIGINT REFERENCES teams(id),
+  checkin_deadline TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE votes (
+  match_id BIGINT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('skip','result')),
+  target_team_id BIGINT NOT NULL REFERENCES teams(id),
+  voter_team_id BIGINT NOT NULL REFERENCES teams(id),
+  PRIMARY KEY (match_id, kind, target_team_id, voter_team_id)
+);
+</file>
+
+<file path="frontend/src/Feedback.tsx">
+import { useState } from "react";
+import { request, toast } from "./ui";
+
+export default function Feedback() {
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+
+  async function submit(e: { preventDefault(): void }) {
+    e.preventDefault();
+    setSending(true);
+    if (await request("feedback", { message })) {
+      setMessage("");
+      toast("ส่งความคิดเห็นแล้ว ขอบคุณครับ");
+    }
+    setSending(false);
+  }
+
+  return (
+    <details className="card">
+      <summary>ส่งความคิดเห็น / แจ้งปัญหา</summary>
+      <form className="card" onSubmit={submit}>
+        <textarea aria-label="ความคิดเห็น" rows={4} maxLength={500} value={message}
+          onChange={(e) => setMessage(e.target.value)} />
+        <button className="btn primary" disabled={sending || !message.trim()}>
+          {sending ? "กำลังส่ง…" : "ส่ง"}
+        </button>
+      </form>
+    </details>
+  );
+}
+</file>
+
+<file path="frontend/src/live.ts">
+import { useEffect } from "react";
+
+const listeners = new Set<() => void>();
+let source: EventSource | undefined;
+
+// useLive calls load on every server change, sharing one connection per tab.
+export function useLive(load: () => void) {
+  useEffect(() => {
+    listeners.add(load);
+    if (!source) {
+      source = new EventSource("/api/events");
+      source.onmessage = () => listeners.forEach((f) => f());
+    }
+    load();
+    const fallback = setInterval(load, 30000);
+    return () => {
+      clearInterval(fallback);
+      listeners.delete(load);
+      if (listeners.size === 0) {
+        source?.close();
+        source = undefined;
+      }
+    };
+  }, []);
+}
+</file>
+
+<file path="frontend/src/QueueActions.tsx">
+type Props = { behind: string[]; name: (id: string) => string; send: (path: string, id?: string) => void };
+
+// Captain's options while waiting: give up one place, or swap with a team behind.
+export default function QueueActions({ behind, name, send }: Props) {
+  if (behind.length === 0) return null;
+  return (
+    <div className="row">
+      <button className="btn" onClick={() => send("defer")}>ให้ทีมถัดไปก่อน</button>
+      <select aria-label="สลับคิวกับทีม" value=""
+        onChange={(e) => window.confirm(`สลับคิวกับทีม ${name(e.target.value)}?`) && send("swap", e.target.value)}>
+        <option value="" disabled>สลับคิวกับ…</option>
+        {behind.map((id) => <option key={id} value={id}>{name(id)}</option>)}
+      </select>
+    </div>
+  );
+}
+</file>
+
+<file path="frontend/src/vite-env.d.ts">
+/// <reference types="vite/client" />
+</file>
+
+<file path="frontend/package.json">
+{
+  "name": "basyen-web",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "tsc --noEmit && vite build" },
+  "dependencies": { "react": "^19.0.0", "react-dom": "^19.0.0" },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "typescript": "^5.6.0",
+    "vite": "^6.0.0"
+  }
+}
+</file>
+
+<file path="frontend/tsconfig.json">
+{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2022", "DOM"], "module": "ESNext",
+    "moduleResolution": "bundler", "jsx": "react-jsx", "strict": true,
+    "skipLibCheck": true, "noEmit": true
+  },
+  "include": ["src"]
+}
+</file>
+
+<file path="frontend/vite.config.ts">
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  server: { proxy: { "/api": "http://127.0.0.1:8080" } },
+});
+</file>
+
+<file path=".dockerignore">
+.git
+.env
+**/node_modules
+**/dist
+*.zip
+</file>
+
+<file path=".gitignore">
+.env
+node_modules
+dist
+</file>
+
+<file path="Dockerfile">
+FROM node:22 AS web
+WORKDIR /src
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM golang:1 AS api
+WORKDIR /src
+COPY backend/go.* ./
+RUN go mod download
+COPY backend/ ./
+RUN CGO_ENABLED=0 go build -o /server ./cmd/server
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=api /server /server
+COPY --from=web /src/dist /web
+ENV STATIC_DIR=/web APP_ENV=production
+EXPOSE 8080
+ENTRYPOINT ["/server"]
+</file>
+
+<file path="backend/internal/domain/queue/engine.go">
+// Package queue holds the court rules. It has no HTTP or database code.
+// Engine is not safe for concurrent use: the caller must lock.
+package queue
+
+import (
+	"errors"
+	"slices"
+)
+
+var (
+	ErrDuplicate = errors.New("team already registered")
+	ErrNotFound  = errors.New("team not found")
+	ErrNotReady  = errors.New("both teams must be checked in")
+)
+
+// With fewer teams the winner simply stays on.
+const minTeamsForChampion = 5
+
+type Team struct {
+	ID        string
+	Ready     bool // has 3 players
+	Played    bool
+	CheckedIn bool
+	Streak    int
+	Skips     int
+}
+
+type Engine struct {
+	Court     [2]*Team
+	New, Old  []*Team
+	Champ     *Team
+	rested    bool            // a game has finished since the champion left
+	round     map[string]bool // old teams still waiting for a turn; nil = no round
+	newBonus  bool            // next empty court takes 2 new teams
+	teams     map[string]*Team
+}
+
+func New() *Engine { return &Engine{teams: map[string]*Team{}} }
+
+func (e *Engine) Join(id string) error {
+	if _, ok := e.teams[id]; ok {
+		return ErrDuplicate
+	}
+	t := &Team{ID: id, Ready: true}
+	e.teams[id] = t
+	e.New = append(e.New, t)
+	e.fill(true)
+	e.settle()
+	return nil
+}
+
+// SetReady keeps the team's place; unready teams are passed over.
+func (e *Engine) SetReady(id string, ready bool) error {
+	t, ok := e.teams[id]
+	if !ok {
+		return ErrNotFound
+	}
+	t.Ready = ready
+	e.fill(true)
+	e.settle()
+	return nil
+}
+
+// CheckIn is called after another team has confirmed the arrival.
+func (e *Engine) CheckIn(id string) error {
+	i := e.slot(id)
+	if i < 0 {
+		return ErrNotFound
+	}
+	e.Court[i].CheckedIn = true
+	return nil
+}
+
+// VotesNeeded is min(2, eligible voting teams). Zero means no vote is possible.
+func VotesNeeded(eligible int) int { return max(0, min(2, eligible)) }
+
+// Skip removes a called team that never checked in.
+func (e *Engine) Skip(id string) error {
+	i := e.slot(id)
+	if i < 0 || e.Court[i].CheckedIn {
+		return ErrNotFound
+	}
+	t := e.Court[i]
+	e.Court[i] = nil
+	t.Skips++
+	e.fill(false) // others first
+	if t.Skips >= 2 {
+		delete(e.teams, t.ID)
+		delete(e.round, t.ID)
+	} else {
+		e.enqueue(t)
+	}
+	e.fill(true)
+	e.settle()
+	return nil
+}
+
+// Finish records the game result.
+func (e *Engine) Finish(loserID string) error {
+	i := e.slot(loserID)
+	if i < 0 {
+		return ErrNotFound
+	}
+	loser, winner := e.Court[i], e.Court[1-i]
+	if winner == nil || !loser.CheckedIn || !winner.CheckedIn {
+		return ErrNotReady
+	}
+	if e.Champ != nil {
+		e.rested = true
+	}
+	loser.Streak, loser.Played, winner.Played = 0, true, true
+	loser.CheckedIn = false
+	e.Court[i] = nil
+	winner.Streak++
+	if winner.Streak >= 2 && len(e.teams) >= minTeamsForChampion {
+		winner.Streak, winner.CheckedIn = 0, false
+		e.Court[1-i] = nil
+		if e.Champ != nil { // previous champion was never ready
+			e.enqueue(e.Champ)
+		}
+		e.Champ, e.rested = winner, false
+		delete(e.round, winner.ID)
+	}
+	e.fill(false) // pick replacements before the loser rejoins
+	e.enqueue(loser)
+	e.fill(true)
+	e.settle()
+	return nil
+}
+
+func (e *Engine) slot(id string) int {
+	for i, t := range e.Court {
+		if t != nil && t.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (e *Engine) enqueue(t *Team) {
+	if t.Played {
+		e.Old = append(e.Old, t)
+	} else {
+		e.New = append(e.New, t)
+	}
+}
+
+func ready(q []*Team) (n int) {
+	for _, t := range q {
+		if t.Ready {
+			n++
+		}
+	}
+	return n
+}
+
+// take removes and returns the first ready team in q.
+func (e *Engine) take(q *[]*Team) *Team {
+	i := slices.IndexFunc(*q, func(t *Team) bool { return t.Ready })
+	if i < 0 {
+		return nil
+	}
+	t := (*q)[i]
+	*q = slices.Delete(*q, i, i+1)
+	delete(e.round, t.ID)
+	return t
+}
+
+func (e *Engine) put(t *Team) {
+	if t == nil {
+		return
+	}
+	if e.Court[0] == nil {
+		e.Court[0] = t
+	} else {
+		e.Court[1] = t
+	}
+}
+
+func (e *Engine) full() bool { return e.Court[0] != nil && e.Court[1] != nil }
+
+func (e *Engine) champWaiting() bool {
+	return e.Champ != nil && e.Champ.Ready
+}
+
+func (e *Engine) callChamp() {
+	e.put(e.Champ)
+	e.Champ = nil
+}
+
+func (e *Engine) fill(allowResting bool) {
+	if e.full() {
+		return
+	}
+	empty := e.Court[0] == nil && e.Court[1] == nil
+	if empty {
+		n := ready(e.New) + ready(e.Old)
+		if e.champWaiting() && (e.rested || allowResting) {
+			n++
+		}
+		if n < 2 {
+			return
+		}
+	}
+	if e.champWaiting() && e.rested {
+		e.callChamp()
+		empty = false
+	}
+	if empty {
+		switch {
+		case e.newBonus && ready(e.New) >= 2:
+			e.newBonus = false
+			e.put(e.take(&e.New))
+			e.put(e.take(&e.New))
+		case ready(e.New) > 0 && ready(e.Old) > 0:
+			e.put(e.take(&e.Old))
+			e.put(e.take(&e.New))
+		}
+	}
+	// Single slot, or only one kind left: old first, then new.
+	for _, q := range []*[]*Team{&e.Old, &e.New} {
+		for !e.full() && ready(*q) > 0 {
+			e.put(e.take(q))
+		}
+	}
+	// A resting champion plays only if nobody else can.
+	if allowResting && !e.full() && e.champWaiting() {
+		e.callChamp()
+	}
+}
+
+// settle closes a finished old-team round and starts the next one.
+func (e *Engine) settle() {
+	if e.round != nil {
+		for _, t := range e.Old {
+			if t.Ready && e.round[t.ID] {
+				return // someone is still waiting for a turn
+			}
+		}
+		if len(e.New) > len(e.Old) {
+			e.newBonus = true
+		}
+		e.round = nil
+	}
+	if len(e.Old) > 0 {
+		e.round = map[string]bool{}
+		for _, t := range e.Old {
+			e.round[t.ID] = true
+		}
+	}
+}
+</file>
+
+<file path="backend/internal/httpapi/line.go">
+package httpapi
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"basyen/internal/team"
+)
+
+const flowCookie = "line_flow"
+
+var lineClient = &http.Client{Timeout: 10 * time.Second}
+
+// postForm calls a LINE endpoint and decodes the JSON answer.
+func postForm(endpoint string, form url.Values, out any) error {
+	res, err := lineClient.PostForm(endpoint, form)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return errors.New("LINE: " + res.Status)
+	}
+	return json.NewDecoder(res.Body).Decode(out)
+}
+
+// lineLogin is the OAuth authorization code flow with state, nonce and PKCE.
+func lineLogin(mux *http.ServeMux, s *sessions, teams *team.Service) {
+	id, secret := os.Getenv("LINE_CHANNEL_ID"), os.Getenv("LINE_CHANNEL_SECRET")
+	base := strings.TrimRight(os.Getenv("PUBLIC_URL"), "/")
+	if id == "" || secret == "" || base == "" {
+		log.Print("LINE login is off: set LINE_CHANNEL_ID, LINE_CHANNEL_SECRET and PUBLIC_URL")
+		return
+	}
+	callback := base + "/api/auth/line/callback"
+
+	mux.HandleFunc("GET /api/auth/line/login", func(w http.ResponseWriter, r *http.Request) {
+		state, nonce, verifier := rand.Text(), rand.Text(), rand.Text()+rand.Text()
+		http.SetCookie(w, &http.Cookie{Name: flowCookie, Value: state + "." + nonce + "." + verifier,
+			Path: "/api/auth", MaxAge: 600, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		sum := sha256.Sum256([]byte(verifier))
+		q := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {id},
+			"redirect_uri":          {callback},
+			"state":                 {state},
+			"nonce":                 {nonce},
+			"scope":                 {"openid profile"},
+			"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
+			"code_challenge_method": {"S256"},
+		}
+		http.Redirect(w, r, "https://access.line.me/oauth2/v2.1/authorize?"+q.Encode(), http.StatusFound)
+	})
+
+	mux.HandleFunc("GET /api/auth/line/callback", func(w http.ResponseWriter, r *http.Request) {
+		fail := func(reason any) {
+			log.Print("LINE login failed: ", reason)
+			http.Error(w, "เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่", http.StatusUnauthorized)
+		}
+		c, err := r.Cookie(flowCookie)
+		if err != nil {
+			fail(err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: flowCookie, Path: "/api/auth", MaxAge: -1})
+		flow := strings.Split(c.Value, ".")
+		code := r.URL.Query().Get("code")
+		if len(flow) != 3 || r.URL.Query().Get("state") != flow[0] || code == "" {
+			fail("bad state or no code")
+			return
+		}
+		var token struct {
+			IDToken string `json:"id_token"`
+		}
+		err = postForm("https://api.line.me/oauth2/v2.1/token", url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"redirect_uri":  {callback},
+			"client_id":     {id},
+			"client_secret": {secret},
+			"code_verifier": {flow[2]},
+		}, &token)
+		if err != nil {
+			fail(err)
+			return
+		}
+		// LINE checks the signature, audience, expiry and nonce.
+		var claims struct {
+			Sub  string `json:"sub"`
+			Name string `json:"name"`
+		}
+		err = postForm("https://api.line.me/oauth2/v2.1/verify", url.Values{
+			"id_token": {token.IDToken}, "client_id": {id}, "nonce": {flow[1]},
+		}, &claims)
+		if err != nil || claims.Sub == "" {
+			fail(err)
+			return
+		}
+		u, err := teams.LoginLINE(r.Context(), claims.Sub, claims.Name)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if err := s.start(w, r, u); err != nil {
+			fail(err)
+			return
+		}
+		http.Redirect(w, r, base+"/", http.StatusFound)
+	})
+}
+</file>
+
+<file path="backend/internal/match/match_test.go">
+package match
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestOneVoteSkipsAfterTimeout(t *testing.T) {
+	now := time.Now()
+	s := New()
+	s.now = func() time.Time { return now }
+	for _, id := range []string{"A", "B", "C"} {
+		s.Join(id)
+	}
+	if err := s.VoteSkip("B", "A"); err != ErrTooEarly {
+		t.Fatalf("got %v, want ErrTooEarly", err)
+	}
+	now = now.Add(31 * time.Second)
+	s.VoteSkip("B", "A")
+	if !slices.Contains(s.State().Court, "C") {
+		t.Fatalf("court = %v, want C", s.State().Court)
+	}
+}
+</file>
+
+<file path="backend/internal/match/persist.go">
+package match
+
+import (
+	"encoding/json"
+	"time"
+
+	"basyen/internal/domain/queue"
+)
+
+// Store keeps the state of one court. Load returns nil data if nothing is saved.
+type Store interface {
+	Load() ([]byte, error)
+	Save([]byte) error
+}
+
+type saved struct {
+	Engine   json.RawMessage
+	Deadline map[string]time.Time
+	Votes    map[string]map[string]bool
+	Arrived  map[string]bool
+	Banned   map[string]bool
+	Day      string
+	Results  map[string]string
+}
+
+// Open returns a service that resumes from, and writes to, the store.
+func Open(store Store) (*Service, error) {
+	s := New()
+	data, err := store.Load()
+	if err != nil {
+		return nil, err
+	}
+	if data != nil {
+		if err := s.decode(data); err != nil {
+			return nil, err
+		}
+	}
+	s.store = store
+	return s, nil
+}
+
+func (s *Service) encode() ([]byte, error) {
+	engine, err := s.engine.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(saved{engine, s.deadline, s.votes, s.arrived, s.banned, s.day, s.results})
+}
+
+func (s *Service) decode(data []byte) error {
+	var v saved
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v.Engine) == 0 {
+		return nil
+	}
+	engine, err := queue.Restore(v.Engine)
+	if err != nil {
+		return err
+	}
+	s.engine, s.deadline, s.votes = engine, v.Deadline, v.Votes
+	s.arrived, s.banned, s.day = v.Arrived, v.Banned, v.Day
+	s.results = v.Results
+	if s.results == nil {
+		s.results = map[string]string{}
+	}
+	if s.arrived == nil {
+		s.arrived = map[string]bool{}
+	}
+	if s.banned == nil {
+		s.banned = map[string]bool{}
+	}
+	if s.deadline == nil {
+		s.deadline = map[string]time.Time{}
+	}
+	if s.votes == nil {
+		s.votes = map[string]map[string]bool{}
+	}
+	return nil
+}
+</file>
+
+<file path="backend/internal/match/result.go">
+package match
+
+import (
+	"errors"
+
+	"basyen/internal/domain/queue"
+)
+
+var ErrNotPlaying = errors.New("ยังไม่มีเกมที่โหวตผลได้")
+
+func (s *Service) playing() bool {
+	v := s.engine.View()
+	return len(v.Court) == 2 && len(v.CheckedIn) == 2
+}
+
+// VoteResult lets a team outside the game say which team lost.
+func (s *Service) VoteResult(loser, voter string) error {
+	return s.do(func() error {
+		court := s.engine.View().Court
+		if !s.playing() || (loser != court[0] && loser != court[1]) {
+			return ErrNotPlaying
+		}
+		if voter == court[0] || voter == court[1] || !s.engine.Has(voter) {
+			return ErrBadVoter
+		}
+		s.results[voter] = loser // one vote per team, may be changed
+		n := 0
+		for _, l := range s.results {
+			if l == loser {
+				n++
+			}
+		}
+		if n < queue.VotesNeeded(s.engine.Teams()-2) {
+			return nil
+		}
+		clear(s.results)
+		return s.finish(loser)
+	})
+}
+
+// AdminFinish ends the game even if a team never checked in.
+func (s *Service) AdminFinish(loser string) error {
+	return s.do(func() error {
+		court := s.engine.View().Court
+		if len(court) != 2 || (loser != court[0] && loser != court[1]) {
+			return ErrNotPlaying
+		}
+		for _, id := range court {
+			if err := s.engine.CheckIn(id); err != nil {
+				return err
+			}
+		}
+		clear(s.results)
+		return s.finish(loser)
+	})
+}
+
+func (s *Service) AdminCheckIn(id string) error { return s.CheckIn(id) }
+
+// AdminRemove takes a team out of the court or queue.
+func (s *Service) AdminRemove(id string) error {
+	return s.do(func() error {
+		clear(s.results)
+		return s.engine.Kick(id)
+	})
+}
+
+func (s *Service) AdminFront(id string) error {
+	return s.do(func() error { return s.engine.Front(id) })
+}
+
+func (s *Service) AdminUnban(id string) error {
+	return s.do(func() error {
+		delete(s.banned, id)
+		return nil
+	})
+}
+</file>
+
+<file path="backend/internal/match/rules.go">
+package match
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	"basyen/internal/domain/queue"
+)
+
+var (
+	ErrLocked = errors.New("ทีมอยู่ในสนาม แก้สมาชิกไม่ได้")
+	ErrBanned = errors.New("ทีมถูกเอาออกแล้ว เข้าคิวได้ใหม่พรุ่งนี้")
+	ErrSelf   = errors.New("ต้องให้ทีมอื่นยืนยัน")
+)
+
+// The day changes at 04:00 Thai time, so late games are not cut off.
+var thai = time.FixedZone("ICT", 7*60*60)
+
+func dayOf(t time.Time) string { return t.In(thai).Add(-4 * time.Hour).Format(time.DateOnly) }
+
+// Tick clears teams and queues when a new day starts. reset deletes stored teams.
+func (s *Service) Tick(reset func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	today := dayOf(s.now())
+	if s.day == today {
+		return nil
+	}
+	if err := reset(); err != nil {
+		return err
+	}
+	s.engine = queue.New()
+	clear(s.deadline)
+	clear(s.votes)
+	clear(s.arrived)
+	clear(s.banned)
+	clear(s.results)
+	s.day = today
+	if s.store == nil {
+		return nil
+	}
+	data, err := s.encode()
+	if err != nil {
+		return err
+	}
+	return s.store.Save(data)
+}
+
+// Enter puts the team returned by check into the queue.
+func (s *Service) Enter(check func() (string, error)) error {
+	return s.do(func() error {
+		id, err := check()
+		if err != nil {
+			return err
+		}
+		if s.banned[id] {
+			return ErrBanned
+		}
+		return s.engine.Join(id)
+	})
+}
+
+// Locked runs a roster change only while the team is not on court.
+func (s *Service) Locked(id string, change func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Contains(s.engine.View().Court, id) {
+		return ErrLocked
+	}
+	return change()
+}
+
+// Refresh applies member counts: disbanded teams leave, short teams wait.
+func (s *Service) Refresh(counts func() (map[string]int, error)) error {
+	return s.do(func() error {
+		n, err := counts()
+		if err != nil {
+			return err
+		}
+		for _, id := range s.engine.IDs() {
+			if c, ok := n[id]; ok {
+				if err := s.engine.SetReady(id, c > 0); err != nil {
+					return err
+				}
+			} else {
+				s.engine.Remove(id)
+			}
+		}
+		return nil
+	})
+}
+
+// Arrive is the called team saying it is here.
+func (s *Service) Arrive(id string) error {
+	return s.do(func() error {
+		if _, ok := s.deadline[id]; !ok {
+			return queue.ErrNotFound
+		}
+		s.arrived[id] = true
+		return nil
+	})
+}
+
+// Confirm is another team agreeing that the arrival is real.
+func (s *Service) Confirm(target, by string) error {
+	return s.do(func() error {
+		if target == by || !s.engine.Has(by) {
+			return ErrSelf
+		}
+		if !s.arrived[target] {
+			return queue.ErrNotFound
+		}
+		return s.engine.CheckIn(target)
+	})
+}
+</file>
+
+<file path="backend/go.mod">
+module basyen
+
+go 1.25.0
+
+require github.com/jackc/pgx/v5 v5.14.1
+
+require (
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/puddle/v2 v2.2.4 // indirect
+	golang.org/x/sync v0.22.0 // indirect
+	golang.org/x/text v0.41.0 // indirect
+)
+</file>
+
+<file path="frontend/src/Admin.tsx">
+type Props = {
+  court: string[];
+  queued: string[];
+  banned: string[];
+  name: (id: string) => string;
+  send: (path: string, id: string) => void;
+};
+
+export default function Admin({ court, queued, banned, name, send }: Props) {
+  function remove(id: string) {
+    if (window.confirm(`เอาทีม ${name(id)} ออก?`)) send("admin/remove", id);
+  }
+
+  return (
+    <details className="card">
+      <summary>เมนู Admin</summary>
+      {court.map((id) => (
+        <p key={id} className="row">
+          {name(id)}{" "}
+          <button className="btn" onClick={() => send("admin/checkin", id)}>check-in แทน</button>
+          <button className="btn" disabled={court.length < 2} onClick={() => send("admin/finish", id)}>ให้แพ้</button>
+          <button className="btn" onClick={() => remove(id)}>เอาออก</button>
+        </p>
+      ))}
+      {queued.map((id) => (
+        <p key={id} className="row">
+          คิว: {name(id)}{" "}
+          <button className="btn" onClick={() => send("admin/front", id)}>ขึ้นหัวคิว</button>
+          <button className="btn" onClick={() => remove(id)}>เอาออก</button>
+        </p>
+      ))}
+      {banned.map((id) => (
+        <p key={id} className="row">
+          ถูกแบน: {name(id)} <button className="btn" onClick={() => send("admin/unban", id)}>ปลดแบน</button>
+        </p>
+      ))}
+    </details>
+  );
+}
+</file>
+
+<file path="frontend/src/main.tsx">
+import { createRoot } from "react-dom/client";
+import App from "./App";
+import { Toaster } from "./ui";
+import "./styles.css";
+
+createRoot(document.getElementById("root")!).render(<><App /><Toaster /></>);
+</file>
+
+<file path="frontend/src/ui.tsx">
+// Small presentational parts: props in, callbacks out.
+import { useEffect, useState } from "react";
+
+let show: (message: string) => void = () => {};
+export const toast = (message: string) => show(message);
+
+export function Toaster() {
+  const [message, setMessage] = useState("");
+  useEffect(() => { show = setMessage; }, []);
+  useEffect(() => {
+    if (!message) return;
+    const t = setTimeout(() => setMessage(""), 4000);
+    return () => clearTimeout(t);
+  }, [message]);
+  return <div className="toast" role="status">{message}</div>;
+}
+
+const pending = new Set<string>();
+
+// Shows progress at once and ignores repeat taps while a request is running.
+export async function request(path: string, body: object = {}, method = "POST") {
+  const key = method + path + JSON.stringify(body);
+  if (pending.has(key)) return false;
+  pending.add(key);
+  document.body.classList.add("busy");
+  try {
+    const res = await fetch(`/api/${path}`, { method, body: JSON.stringify(body) });
+    if (!res.ok) toast(await res.text());
+    return res.ok;
+  } catch {
+    toast("เชื่อมต่อไม่ได้ ลองอีกครั้ง");
+    return false;
+  } finally {
+    pending.delete(key);
+    if (pending.size === 0) document.body.classList.remove("busy");
+  }
+}
+</file>
+
+<file path="frontend/index.html">
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Basyen Queue</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+</file>
+
+<file path="docker-compose.prod.yml">
+name: basyen-prod
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: basyen
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+    volumes:
+      - ./backend/migrations:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "basyen"]
+      interval: 2s
+      retries: 30
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: host=db user=postgres password=${DB_PASSWORD} dbname=basyen sslmode=disable
+      LINE_CHANNEL_ID: ${LINE_CHANNEL_ID:-}
+      LINE_CHANNEL_SECRET: ${LINE_CHANNEL_SECRET:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      FEEDBACK_TO: ${FEEDBACK_TO:-}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    ports: ["127.0.0.1:8081:8080"]
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  pgdata:
+</file>
+
+<file path="backend/internal/domain/queue/view.go">
+package queue
+
+// View is a read-only copy of the state for clients.
+type View struct {
+	Court []string `json:"court"`
+	New   []string `json:"newQueue"`
+	Old   []string `json:"oldQueue"`
+	Champ     string   `json:"champ"`
+	CheckedIn []string `json:"checkedIn"`
+}
+
+func ids(q []*Team) []string {
+	out := []string{}
+	for _, t := range q {
+		if t != nil {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+func (e *Engine) View() View {
+	v := View{Court: ids(e.Court[:]), New: ids(e.New), Old: ids(e.Old), CheckedIn: []string{}}
+	for _, t := range e.Court {
+		if t != nil && t.CheckedIn {
+			v.CheckedIn = append(v.CheckedIn, t.ID)
+		}
+	}
+	if e.Champ != nil {
+		v.Champ = e.Champ.ID
+	}
+	return v
+}
+
+// Has reports whether the team is still registered.
+func (e *Engine) Has(id string) bool { _, ok := e.teams[id]; return ok }
+
+// Teams is the number of registered teams.
+func (e *Engine) Teams() int { return len(e.teams) }
+</file>
+
+<file path="backend/internal/httpapi/feedback.go">
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"basyen/internal/team"
+)
+
+const feedbacksPerDay = 80
+
+func feedback(mux *http.ServeMux, s *sessions, teams *team.Service) {
+	webhookURL := strings.TrimSpace(os.Getenv("DISCORD_WEBHOOK_URL"))
+
+	mux.HandleFunc("POST /api/feedback", s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+		message := strings.TrimSpace(in.Message)
+		if message == "" || utf8.RuneCountInString(message) > 500 {
+			return team.Error("พิมพ์ข้อความ 1-500 ตัวอักษร")
+		}
+		today, err := teams.AddFeedback(r.Context(), me.ID, message)
+		if err != nil {
+			return err
+		}
+		if webhookURL != "" && today <= feedbacksPerDay {
+			go sendDiscord(webhookURL, fmt.Sprintf("**Basyen feedback** จาก %s (#%d)\n%s", me.Name, me.ID, message))
+		}
+		return nil
+	}))
+}
+
+func sendDiscord(webhookURL, content string) {
+	body, err := json.Marshal(map[string]any{
+		"content": content,
+	})
+	if err != nil {
+		log.Print("feedback discord: ", err)
+		return
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(body))
+		if err != nil {
+			log.Print("feedback discord: ", err)
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+
+		res, err := lineClient.Do(req)
+		if err != nil {
+			log.Print("feedback discord: ", err)
+			return
+		}
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		res.Body.Close()
+
+		if res.StatusCode >= 200 && res.StatusCode < 300 {
+			return
+		}
+		if res.StatusCode == http.StatusTooManyRequests && attempt == 0 {
+			wait := 2 * time.Second
+			if ra := res.Header.Get("Retry-After"); ra != "" {
+				if sec, err := strconv.ParseFloat(ra, 64); err == nil && sec > 0 && sec <= 15 {
+					wait = time.Duration(sec * float64(time.Second))
+				}
+			}
+			time.Sleep(wait)
+			continue
+		}
+		log.Printf("feedback discord: %s (%s)", res.Status, strings.TrimSpace(string(msg)))
+		return
+	}
+}
+</file>
+
+<file path="backend/internal/store/postgres.go">
+// Package store saves court state in PostgreSQL.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+const courtID = 1
+
+type Postgres struct{ db *sql.DB }
+
+// Open waits for the database to accept connections.
+func Open(url string) (*Postgres, error) {
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		return nil, err
+	}
+	// Serverless databases drop idle connections.
+	db.SetConnMaxIdleTime(time.Minute)
+	for range 30 {
+		if err = db.Ping(); err == nil {
+			return &Postgres{db}, nil
+		}
+		time.Sleep(time.Second)
+	}
+	return nil, err
+}
+
+func (p *Postgres) Load() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var data []byte
+	err := p.db.QueryRowContext(ctx, `SELECT engine_state FROM courts WHERE id = $1`, courtID).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return data, err
+}
+
+func (p *Postgres) Save(data []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := p.db.ExecContext(ctx, `
+		INSERT INTO courts (id, engine_state, version) VALUES ($1, $2, 1)
+		ON CONFLICT (id) DO UPDATE SET engine_state = $2, version = courts.version + 1`,
+		courtID, string(data))
+	return err
+}
+
+// DB exposes the connection pool to other packages.
+func (p *Postgres) DB() *sql.DB { return p.db }
+</file>
+
+<file path="frontend/src/styles.css">
+:root { color-scheme: light; --bg:#f6f5f2; --surface:#fff; --text:#1b1b1f; --muted:#5c5c66;
+  --line:#dedbd3; --accent:#b4440c; --on-accent:#fff; --danger:#b3261e; --ok:#1c6b3a; }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --bg:#131316; --surface:#1e1e23; --text:#f1f0ec; --muted:#b4b3bd;
+    --line:#383840; --accent:#ff9251; --on-accent:#1f0d02; --danger:#ff8a80; --ok:#7ddc9f; }
+}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:1rem/1.5 system-ui, sans-serif; }
+main { max-inline-size:36rem; margin-inline:auto; padding:1rem; display:grid; gap:1rem; }
+h1,h2,h3,p { margin:0; } h1 { font-size:1.5rem; } h2 { font-size:1.125rem; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:1rem; padding:1rem;
+  display:grid; gap:.75rem; container-type:inline-size; min-inline-size:0; overflow-wrap:anywhere; }
+.row { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+.between { justify-content:space-between; }
+.btn, input, select { min-block-size:2.75rem; border-radius:.75rem; font:inherit; padding-inline:1rem; }
+.btn { border:1px solid var(--line); background:var(--surface); color:var(--text); cursor:pointer;
+  display:inline-flex; align-items:center; justify-content:center; text-decoration:none; }
+.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
+.danger { color:var(--danger); }
+.btn:disabled { opacity:.5; cursor:default; }
+input, select { border:1px solid var(--muted); background:var(--surface); color:var(--text); flex:1; min-inline-size:0; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+.court { display:grid; gap:.75rem; }
+@container (min-width: 26rem) { .court { grid-template-columns:1fr 1fr; } }
+.side { border:2px solid var(--line); border-radius:.75rem; padding:.75rem; display:grid; gap:.5rem; align-content:start; }
+.mine { border-color:var(--accent); }
+.team { font-size:1.25rem; font-weight:700; }
+.muted { color:var(--muted); } .ok { color:var(--ok); }
+.timer { font-variant-numeric:tabular-nums; }
+ol,ul { margin:0; padding-inline-start:1.5rem; display:grid; gap:.25rem; }
+.skeleton { min-block-size:10rem; }
+.toast { position:fixed; inset-inline:1rem; inset-block-end:calc(1rem + env(safe-area-inset-bottom)); margin-inline:auto;
+  max-inline-size:34rem; background:var(--text); color:var(--bg); border-radius:.75rem; padding:.75rem 1rem; }
+.toast:empty { display:none; }
+summary { cursor:pointer; font-weight:600; min-block-size:2.75rem; align-content:center; }
+textarea { inline-size:100%; font:inherit; padding:.75rem; border-radius:.75rem; resize:vertical;
+  border:1px solid var(--muted); background:var(--surface); color:var(--text); }
+body.busy::after { content:"กำลังดำเนินการ…"; position:fixed; inset-block-start:env(safe-area-inset-top); inset-inline:0;
+  background:var(--accent); color:var(--on-accent); text-align:center; padding:.25rem; }
+body.busy .btn { pointer-events:none; opacity:.6; }
+</file>
+
+<file path=".env.example">
+DB_PASSWORD=change-me
+DEV_LOGIN=false
+LINE_CHANNEL_ID=
+LINE_CHANNEL_SECRET=
+PUBLIC_URL=
+RESEND_API_KEY=
+FEEDBACK_TO=
+</file>
+
+<file path="backend/internal/team/session.go">
+package team
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"time"
+)
+
+const SessionTTL = 24 * time.Hour
+
+// EnsureSchema creates tables added after the first database was initialised.
+func (s *Service) EnsureSchema() error {
+	if _, err := s.db.Exec(`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS loan BOOLEAN NOT NULL DEFAULT false`); err != nil {
+		return err
+	}
+	// A player may now belong to several teams.
+	if _, err := s.db.Exec(`ALTER TABLE team_members DROP CONSTRAINT IF EXISTS team_members_user_id_key`); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS sessions (
+		token_hash TEXT PRIMARY KEY,
+		user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		expires_at TIMESTAMPTZ NOT NULL)`)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`CREATE TABLE IF NOT EXISTS feedback (
+		id BIGSERIAL PRIMARY KEY,
+		user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		message TEXT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT now())`)
+	return err
+}
+
+// Only the hash is stored, so a leaked table cannot be used to log in.
+func hash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Service) CreateSession(ctx context.Context, user int64) (string, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < now()`); err != nil {
+		return "", err
+	}
+	token := rand.Text()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions VALUES ($1, $2, $3)`,
+		hash(token), user, time.Now().Add(SessionTTL))
+	return token, err
+}
+
+func (s *Service) SessionUser(ctx context.Context, token string) (u User, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = $1 AND s.expires_at > now()`, hash(token)).Scan(&u.ID, &u.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, false, nil
+	}
+	return u, err == nil, err
+}
+
+func (s *Service) DeleteSession(ctx context.Context, token string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = $1`, hash(token))
+	return err
+}
+</file>
+
+<file path="backend/cmd/server/main.go">
+package main
+
+import (
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	"basyen/internal/httpapi"
+	"basyen/internal/match"
+	"basyen/internal/store"
+	"basyen/internal/team"
+)
+
+func main() {
+	db, err := store.Open(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	svc, err := match.Open(db)
+	if err != nil {
+		log.Fatal(err)
+	}
+	teams := team.New(db.DB())
+	if err := teams.EnsureSchema(); err != nil {
+		log.Fatal(err)
+	}
+	devLogin := os.Getenv("DEV_LOGIN") == "true"
+	if devLogin && os.Getenv("APP_ENV") == "production" {
+		log.Fatal("DEV_LOGIN must be off in production")
+	}
+	handler := httpapi.Protect(httpapi.New(svc, teams, devLogin),
+		os.Getenv("STATIC_DIR"), os.Getenv("TRUST_PROXY") == "true")
+	port := os.Getenv("PORT") // set by the hosting platform
+	if port == "" {
+		port = "8080"
+	}
+	srv := &http.Server{Addr: ":" + port, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	log.Fatal(srv.ListenAndServe())
+}
+</file>
+
+<file path="backend/internal/match/match.go">
+// Package match adds the check-in timer and skip votes around the queue engine.
+package match
+
+import (
+	"bytes"
+	"errors"
+	"log"
+	"maps"
+	"math"
+	"slices"
+	"sync"
+	"time"
+
+	"basyen/internal/domain/queue"
+)
+
+const (
+	CheckInWindow = 30 * time.Second
+	skipVotes     = 1
+)
+
+var (
+	ErrTooEarly = errors.New("check-in time is not over yet")
+	ErrBadVoter = errors.New("this team cannot vote")
+	ErrSave     = errors.New("could not save, please try again")
+)
+
+type State struct {
+	queue.View
+	SecondsLeft map[string]int `json:"secondsLeft"`
+	Votes       map[string]int `json:"votes"`
+	VotesNeeded int             `json:"votesNeeded"`
+	Arrived     map[string]bool `json:"arrived"`
+	ResultVotes map[string]int  `json:"resultVotes"`
+	Banned      map[string]bool `json:"banned"`
+	ResultNeeded int            `json:"resultVotesNeeded"`
+}
+
+type Service struct {
+	// EndLoans removes borrowed players and returns the teams affected.
+	EndLoans func([]string) []string
+
+	mu       sync.Mutex
+	engine   *queue.Engine
+	store    Store // nil keeps state in memory only
+	now      func() time.Time
+	deadline map[string]time.Time       // called teams not yet checked in
+	votes    map[string]map[string]bool // target -> voters
+	arrived  map[string]bool            // waiting for confirmation
+	banned   map[string]bool            // skipped twice today
+	results  map[string]string          // voter -> losing team
+	day      string
+}
+
+func New() *Service {
+	return &Service{
+		engine:   queue.New(),
+		now:      time.Now,
+		deadline: map[string]time.Time{},
+		votes:    map[string]map[string]bool{},
+		arrived:  map[string]bool{},
+		banned:   map[string]bool{},
+		results:  map[string]string{},
+	}
+}
+
+func (s *Service) Join(id string) error    { return s.do(func() error { return s.engine.Join(id) }) }
+func (s *Service) CheckIn(id string) error { return s.do(func() error { return s.engine.CheckIn(id) }) }
+func (s *Service) Finish(id string) error  { return s.do(func() error { return s.finish(id) }) }
+
+// VoteSkip records one vote per team and skips the target once there are enough.
+func (s *Service) VoteSkip(target, voter string) error {
+	return s.do(func() error {
+		d, ok := s.deadline[target]
+		if !ok {
+			return queue.ErrNotFound
+		}
+		if s.now().Before(d) {
+			return ErrTooEarly
+		}
+		if voter == target || !s.engine.Has(voter) {
+			return ErrBadVoter
+		}
+		if s.votes[target] == nil {
+			s.votes[target] = map[string]bool{}
+		}
+		s.votes[target][voter] = true
+		if len(s.votes[target]) < skipVotes {
+			return nil
+		}
+		// Clear first, so a team that is called again gets a new timer.
+		delete(s.deadline, target)
+		delete(s.votes, target)
+		if err := s.engine.Skip(target); err != nil {
+			return err
+		}
+		delete(s.arrived, target)
+		s.endLoans([]string{target})
+		return nil
+	})
+}
+
+func (s *Service) do(action func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before, err := s.encode()
+	if err != nil {
+		return err
+	}
+	err = action()
+	s.sync()
+	if s.store == nil {
+		return err
+	}
+	after, encodeErr := s.encode()
+	if encodeErr == nil && bytes.Equal(before, after) {
+		return err
+	}
+	if encodeErr == nil {
+		encodeErr = s.store.Save(after)
+	}
+	if encodeErr != nil {
+		log.Print("save state: ", encodeErr)
+		if restoreErr := s.decode(before); restoreErr != nil {
+			log.Print("restore state: ", restoreErr)
+		}
+		return ErrSave
+	}
+	return err
+}
+
+// sync starts timers for newly called teams and drops finished ones.
+func (s *Service) sync() {
+	if !s.playing() {
+		clear(s.results)
+	}
+	v := s.engine.View()
+	waiting := func(id string) bool {
+		return slices.Contains(v.Court, id) && !slices.Contains(v.CheckedIn, id)
+	}
+	for id := range s.deadline {
+		if !waiting(id) {
+			delete(s.deadline, id)
+			delete(s.votes, id)
+		}
+	}
+	for id := range s.arrived {
+		if !waiting(id) {
+			delete(s.arrived, id)
+		}
+	}
+	for _, id := range v.Court {
+		if _, ok := s.deadline[id]; !ok && waiting(id) {
+			s.deadline[id] = s.now().Add(CheckInWindow)
+		}
+	}
+}
+
+func (s *Service) State() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := State{
+		View:        s.engine.View(),
+		SecondsLeft: map[string]int{},
+		Votes:       map[string]int{},
+		Arrived:     maps.Clone(s.arrived),
+		Banned:      maps.Clone(s.banned),
+		VotesNeeded: skipVotes,
+	}
+	st.ResultVotes = map[string]int{}
+	for _, loser := range s.results {
+		st.ResultVotes[loser]++
+	}
+	st.ResultNeeded = queue.VotesNeeded(s.engine.Teams() - 2)
+	for id, d := range s.deadline {
+		st.SecondsLeft[id] = max(0, int(math.Ceil(d.Sub(s.now()).Seconds())))
+		st.Votes[id] = len(s.votes[id])
+	}
+	return st
+}
+</file>
+
+<file path="backend/internal/team/team.go">
+// Package team holds users, teams, invitations and join requests.
+package team
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strconv"
+	"strings"
+)
+
+const MaxSize = 3
+
+// Error is a rule violation that is safe to show to the user.
+type Error string
+
+func (e Error) Error() string { return string(e) }
+
+const (
+	errInTeam     = Error("อยู่ในทีมนี้แล้ว")
+	errOneCaptain = Error("เป็นหัวหน้าได้ทีมเดียว")
+	errFull       = Error("ทีมเต็มแล้ว")
+	errNotCaptain = Error("เฉพาะหัวหน้าทีม")
+	errNotFound   = Error("ไม่พบข้อมูล")
+	errDenied     = Error("ไม่มีสิทธิ์")
+)
+
+type User struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type Team struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	CaptainID  int64  `json:"captainId"`
+	Recruiting bool   `json:"recruiting"`
+	Members    []User `json:"members"`
+}
+
+type Request struct {
+	ID       int64  `json:"id"`
+	UserID   int64  `json:"userId"`
+	Kind     string `json:"kind"`
+	TeamName string `json:"teamName"`
+	UserName string `json:"userName"`
+}
+
+type Overview struct {
+	Me       User      `json:"me"`
+	Admin    bool      `json:"admin"`
+	Teams    []*Team   `json:"teams"`
+	Requests []Request `json:"requests"`
+	Open     []Team    `json:"open"`
+}
+
+type Service struct{ db *sql.DB }
+
+func New(db *sql.DB) *Service { return &Service{db} }
+
+// Login is for development only: the name is the whole identity.
+func (s *Service) Login(ctx context.Context, name string) (u User, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		INSERT INTO users (line_id, name) VALUES ('dev:' || lower($1::text), $1::text)
+		ON CONFLICT (line_id) DO UPDATE SET line_id = EXCLUDED.line_id
+		RETURNING id, name`, name).Scan(&u.ID, &u.Name)
+	return u, err
+}
+
+func (s *Service) tx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// id returns the single id from query, or 0 if there is no row.
+func id(tx *sql.Tx, query string, args ...any) (n int64, err error) {
+	err = tx.QueryRow(query, args...).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+func isMember(tx *sql.Tx, team, user int64) (bool, error) {
+	n, err := id(tx, `SELECT count(*) FROM team_members WHERE team_id = $1 AND user_id = $2`, team, user)
+	return n > 0, err
+}
+
+func captainTeam(tx *sql.Tx, user int64) (int64, error) {
+	t, err := id(tx, `SELECT id FROM teams WHERE captain_id = $1 FOR UPDATE`, user)
+	if err == nil && t == 0 {
+		err = errNotCaptain
+	}
+	return t, err
+}
+
+// addMember expects the team row to be locked or newly created.
+func addMember(tx *sql.Tx, team, user int64) error {
+	if in, err := isMember(tx, team, user); err != nil {
+		return err
+	} else if in {
+		return errInTeam
+	}
+	n, err := id(tx, `SELECT count(*) FROM team_members WHERE team_id = $1`, team)
+	if err != nil {
+		return err
+	}
+	if n >= MaxSize {
+		return errFull
+	}
+	if _, err := tx.Exec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, team, user); err != nil {
+		return err
+	}
+	if n+1 >= MaxSize { // now full: stop recruiting and drop pending requests
+		if _, err := tx.Exec(`UPDATE teams SET recruiting = false WHERE id = $1`, team); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM join_requests WHERE team_id = $1`, team)
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM join_requests WHERE user_id = $1 AND team_id = $2`, user, team)
+	return err
+}
+
+func (s *Service) Create(ctx context.Context, user int64, name string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if other, err := id(tx, `SELECT id FROM teams WHERE captain_id = $1`, user); err != nil {
+			return err
+		} else if other != 0 {
+			return errOneCaptain
+		}
+		team, err := id(tx, `INSERT INTO teams (name, captain_id) VALUES ($1, $2) RETURNING id`, name, user)
+		if err != nil {
+			return err
+		}
+		return addMember(tx, team, user)
+	})
+}
+
+func (s *Service) SetRecruiting(ctx context.Context, user int64, on bool) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		team, err := captainTeam(tx, user)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE teams SET recruiting = $1 WHERE id = $2`, on, team)
+		return err
+	})
+}
+
+func addRequest(tx *sql.Tx, team, user int64, kind string) error {
+	_, err := tx.Exec(`
+		INSERT INTO join_requests (team_id, user_id, kind)
+		SELECT $1::bigint, $2::bigint, $3::text
+		WHERE NOT EXISTS (SELECT 1 FROM join_requests WHERE team_id = $1 AND user_id = $2)`,
+		team, user, kind)
+	return err
+}
+
+func (s *Service) Invite(ctx context.Context, captain int64, name string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		team, err := captainTeam(tx, captain)
+		if err != nil {
+			return err
+		}
+		user, err := findUser(tx, name)
+		if err != nil {
+			return err
+		}
+		if in, err := isMember(tx, team, user); err != nil {
+			return err
+		} else if in {
+			return errInTeam
+		}
+		return addRequest(tx, team, user, "invite")
+	})
+}
+
+func (s *Service) Ask(ctx context.Context, user, team int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if in, err := isMember(tx, team, user); err != nil {
+			return err
+		} else if in {
+			return errInTeam
+		}
+		found, err := id(tx, `SELECT id FROM teams WHERE id = $1 AND recruiting
+			AND (SELECT count(*) FROM team_members WHERE team_id = $1) < 3`, team)
+		if err != nil {
+			return err
+		}
+		if found == 0 {
+			return errNotFound
+		}
+		return addRequest(tx, team, user, "request")
+	})
+}
+
+// Answer accepts, rejects or cancels an invitation or join request.
+func (s *Service) Answer(ctx context.Context, actor, request int64, accept bool) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var team, user, captain int64
+		var kind string
+		err := tx.QueryRow(`
+			SELECT r.team_id, r.user_id, r.kind, t.captain_id
+			FROM join_requests r JOIN teams t ON t.id = r.team_id
+			WHERE r.id = $1 FOR UPDATE`, request).Scan(&team, &user, &kind, &captain)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		approver := captain
+		if kind == "invite" {
+			approver = user
+		}
+		if actor != approver && (accept || (actor != user && actor != captain)) {
+			return errDenied
+		}
+		if accept {
+			return addMember(tx, team, user) // also deletes the request
+		}
+		_, err = tx.Exec(`DELETE FROM join_requests WHERE id = $1`, request)
+		return err
+	})
+}
+
+// Remove kicks a member or leaves. A captain must name a successor,
+// and the last member leaving disbands the team.
+func (s *Service) Remove(ctx context.Context, actor, team, target, successor int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		in, err := isMember(tx, team, target)
+		if err != nil {
+			return err
+		}
+		captain, err := id(tx, `SELECT captain_id FROM teams WHERE id = $1 FOR UPDATE`, team)
+		if err != nil {
+			return err
+		}
+		if captain == 0 || !in {
+			return errNotFound
+		}
+		if actor != target && actor != captain {
+			return errDenied
+		}
+		if target == captain {
+			n, err := id(tx, `SELECT count(*) FROM team_members WHERE team_id = $1`, team)
+			if err != nil {
+				return err
+			}
+			if n == 1 {
+				_, err = tx.Exec(`DELETE FROM teams WHERE id = $1`, team)
+				return err
+			}
+			next, err := isMember(tx, team, successor)
+			if err != nil {
+				return err
+			}
+			if successor == target || !next {
+				return Error("เลือกหัวหน้าทีมคนใหม่ก่อน")
+			}
+			if other, err := id(tx, `SELECT id FROM teams WHERE captain_id = $1`, successor); err != nil {
+				return err
+			} else if other != 0 {
+				return errOneCaptain
+			}
+			if _, err := tx.Exec(`UPDATE teams SET captain_id = $1 WHERE id = $2`, successor, team); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(`DELETE FROM team_members WHERE user_id = $1 AND team_id = $2`, target, team)
+		return err
+	})
+}
+
+func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
+	o := Overview{Me: me, Requests: []Request{}, Open: []Team{}, Teams: []*Team{}}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, t.name, t.captain_id, t.recruiting, u.id, u.name
+		FROM teams t JOIN team_members m ON m.team_id = t.id JOIN users u ON u.id = m.user_id
+		WHERE t.id IN (SELECT team_id FROM team_members WHERE user_id = $1)
+		ORDER BY t.id, u.id`, me.ID)
+	if err != nil {
+		return o, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t Team
+		var u User
+		if err := rows.Scan(&t.ID, &t.Name, &t.CaptainID, &t.Recruiting, &u.ID, &u.Name); err != nil {
+			return o, err
+		}
+		if n := len(o.Teams); n == 0 || o.Teams[n-1].ID != t.ID {
+			o.Teams = append(o.Teams, &t)
+		}
+		last := o.Teams[len(o.Teams)-1]
+		last.Members = append(last.Members, u)
+	}
+	if err := rows.Err(); err != nil {
+		return o, err
+	}
+
+	reqs, err := s.db.QueryContext(ctx, `
+		SELECT r.id, r.user_id, r.kind, t.name, u.name
+		FROM join_requests r JOIN teams t ON t.id = r.team_id JOIN users u ON u.id = r.user_id
+		WHERE r.user_id = $1 OR t.captain_id = $1 ORDER BY r.id`, me.ID)
+	if err != nil {
+		return o, err
+	}
+	defer reqs.Close()
+	for reqs.Next() {
+		var r Request
+		if err := reqs.Scan(&r.ID, &r.UserID, &r.Kind, &r.TeamName, &r.UserName); err != nil {
+			return o, err
+		}
+		o.Requests = append(o.Requests, r)
+	}
+	if err := reqs.Err(); err != nil {
+		return o, err
+	}
+
+	open, err := s.db.QueryContext(ctx, `SELECT id, name FROM teams
+		WHERE recruiting AND (SELECT count(*) FROM team_members WHERE team_id = teams.id) < $1
+		AND id NOT IN (SELECT team_id FROM team_members WHERE user_id = $2)
+		ORDER BY id`, MaxSize, me.ID)
+	if err != nil {
+		return o, err
+	}
+	defer open.Close()
+	for open.Next() {
+		var t Team
+		if err := open.Scan(&t.ID, &t.Name); err != nil {
+			return o, err
+		}
+		o.Open = append(o.Open, t)
+	}
+	return o, open.Err()
+}
+
+// Memberships lists the user's team ids, oldest first, and the one they captain.
+func (s *Service) Memberships(ctx context.Context, user int64) (ids []int64, captainOf int64, err error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, t.captain_id = $1 FROM team_members m JOIN teams t ON t.id = m.team_id
+		WHERE m.user_id = $1 ORDER BY t.id`, user)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var team int64
+		var captain bool
+		if err := rows.Scan(&team, &captain); err != nil {
+			return nil, 0, err
+		}
+		ids = append(ids, team)
+		if captain {
+			captainOf = team
+		}
+	}
+	return ids, captainOf, rows.Err()
+}
+
+// Available counts members of team who are not also in the opposing team (0 if none).
+func (s *Service) Available(ctx context.Context, team, opponent int64) (n int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM team_members WHERE team_id = $1
+		AND user_id NOT IN (SELECT user_id FROM team_members WHERE team_id = $2)`, team, opponent).Scan(&n)
+	return n, err
+}
+
+// All returns member counts and names of every team, keyed by id.
+func (s *Service) All(ctx context.Context) (map[string]int, map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id::text, t.name, count(m.user_id) FROM teams t
+		LEFT JOIN team_members m ON m.team_id = t.id GROUP BY t.id`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	counts, names := map[string]int{}, map[string]string{}
+	for rows.Next() {
+		var id, name string
+		var n int
+		if err := rows.Scan(&id, &name, &n); err != nil {
+			return nil, nil, err
+		}
+		counts[id], names[id] = n, name
+	}
+	return counts, names, rows.Err()
+}
+
+// Reset deletes all teams. Users are kept.
+func (s *Service) Reset() error {
+	_, err := s.db.Exec(`DELETE FROM teams`)
+	return err
+}
+
+// IsAdmin reads the role from the database on every call.
+func (s *Service) IsAdmin(ctx context.Context, user int64) (ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT role = 'admin' FROM users WHERE id = $1`, user).Scan(&ok)
+	return ok, err
+}
+
+// LoginLINE creates or updates the user for a verified LINE account.
+func (s *Service) LoginLINE(ctx context.Context, sub, name string) (u User, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		INSERT INTO users (line_id, name) VALUES ('line:' || $1::text, $2)
+		ON CONFLICT (line_id) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id, name`, sub, name).Scan(&u.ID, &u.Name)
+	return u, err
+}
+
+// findUser accepts "#12" (user code) or a display name.
+func findUser(tx *sql.Tx, text string) (int64, error) {
+	query, arg := `lower(name) = lower($1)`, any(text)
+	if code, ok := strings.CutPrefix(text, "#"); ok {
+		n, err := strconv.ParseInt(code, 10, 64)
+		if err != nil {
+			return 0, Error("รหัสผู้ใช้ไม่ถูกต้อง")
+		}
+		query, arg = `id = $1`, n
+	}
+	var count, user int64
+	err := tx.QueryRow(`SELECT count(*), coalesce(min(id), 0) FROM users WHERE `+query, arg).Scan(&count, &user)
+	if err != nil {
+		return 0, err
+	}
+	if count == 0 {
+		return 0, Error("ไม่พบผู้ใช้ (ต้องเคย login ก่อน)")
+	}
+	if count > 1 {
+		return 0, Error("มีชื่อซ้ำ ให้ใช้รหัส เช่น #12")
+	}
+	return user, nil
+}
+</file>
+
+<file path="docker-compose.yml">
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: basyen
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - ./backend/migrations:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "basyen"]
+      interval: 2s
+      retries: 30
+  api:
+    image: golang:1
+    working_dir: /app
+    command: go run ./cmd/server
+    environment:
+      DEV_LOGIN: ${DEV_LOGIN:-false}
+      LINE_CHANNEL_ID: ${LINE_CHANNEL_ID:-}
+      LINE_CHANNEL_SECRET: ${LINE_CHANNEL_SECRET:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      FEEDBACK_TO: ${FEEDBACK_TO:-}
+      DATABASE_URL: host=db user=postgres password=${DB_PASSWORD} dbname=basyen sslmode=disable
+    volumes: ["./backend:/app", "gomod:/go/pkg/mod"]
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  pgdata:
+  gomod:
+</file>
+
+<file path="frontend/src/Team.tsx">
+import { useState } from "react";
+import { useLive } from "./live";
+import { request } from "./ui";
+
+type User = { id: number; name: string };
+type Team = { id: number; name: string; captainId: number; recruiting: boolean; members: User[] };
+type Request = { id: number; userId: number; kind: "invite" | "request"; teamName: string; userName: string };
+type Overview = { me: User; teams: Team[]; requests: Request[]; open: Team[] };
+
+export default function TeamPanel() {
+  const [data, setData] = useState<Overview | null>();
+  const [text, setText] = useState("");
+  const [successor, setSuccessor] = useState<Record<number, number>>({});
+
+  async function load() {
+    try {
+      const res = await fetch("/api/me");
+      setData(res.ok ? await res.json() : null);
+    } catch {
+      // App shows the connection error.
+    }
+  }
+  useLive(load);
+
+  async function send(path: string, body: object = {}, method = "POST") {
+    if (await request(path, body, method)) setText("");
+    await load();
+  }
+
+  const field = (label: string, action: string, path: string) => (
+    <form className="row" onSubmit={(e) => { e.preventDefault(); send(path, { name: text }); }}>
+      <input aria-label={label} placeholder={label} maxLength={40} value={text} onChange={(e) => setText(e.target.value)} />
+      <button className="btn primary" disabled={!text.trim()}>{action}</button>
+    </form>
+  );
+
+  if (data === undefined) return <div className="card skeleton muted">กำลังโหลด…</div>;
+
+  if (!data) {
+    return (
+      <section className="card">
+        <h2>เข้าสู่ระบบเพื่อต่อคิว</h2>
+        <a className="btn primary" href="/api/auth/line/login">เข้าสู่ระบบด้วย LINE</a>
+        {import.meta.env.DEV && field("ชื่อทดสอบ", "login ทดสอบ", "login")}
+      </section>
+    );
+  }
+
+  const { me, teams, requests, open } = data;
+  const captainsOne = teams.some((t) => t.captainId === me.id);
+
+  return (
+    <section className="card">
+      <div className="row between">
+        <p>{me.name} <span className="muted">#{me.id}</span></p>
+        <button className="btn" onClick={() => send("logout")}>ออกจากระบบ</button>
+      </div>
+
+      {teams.map((team) => {
+        const captain = team.captainId === me.id;
+        const next = successor[team.id] ?? 0;
+        return (
+          <div key={team.id} className="side">
+            <h2>ทีม {team.name} ({team.members.length}/3)</h2>
+            {team.members.map((m) => (
+              <div key={m.id} className="row between">
+                <span>{m.name} {m.id === team.captainId && "👑"}</span>
+                {(captain || m.id === me.id) && (
+                  <button className="btn danger" onClick={() => window.confirm("ยืนยันการนำออกจากทีม?") &&
+                    send(`members/${m.id}`, { team: team.id, successor: next }, "DELETE")}>
+                    {m.id !== me.id ? "เตะออก" : team.members.length === 1 ? "ยุบทีม" : "ออกจากทีม"}
+                  </button>
+                )}
+              </div>
+            ))}
+            {captain && team.members.length > 1 && (
+              <label className="row">
+                หัวหน้าคนใหม่ (ถ้าจะออก)
+                <select value={next} onChange={(e) => setSuccessor({ ...successor, [team.id]: Number(e.target.value) })}>
+                  <option value={0}>- เลือก -</option>
+                  {team.members.filter((m) => m.id !== me.id).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
+              </label>
+            )}
+            {captain && team.members.length < 3 && (
+              <>
+                <label className="row">
+                  <input type="checkbox" style={{ flex: "none" }} checked={team.recruiting}
+                    onChange={(e) => send("teams/recruiting", { on: e.target.checked })} />
+                  ประกาศหาสมาชิก
+                </label>
+                {field("ชื่อ หรือ #รหัส", "ชวน", "teams/invite")}
+              </>
+            )}
+          </div>
+        );
+      })}
+
+      {!captainsOne && field("ชื่อทีมใหม่", "สร้างทีม", "teams")}
+      <h3>ทีมที่หาสมาชิก</h3>
+      {open.length === 0 && <p className="muted">ยังไม่มีทีมประกาศ</p>}
+      {open.map((t) => (
+        <div key={t.id} className="row between">
+          <span>{t.name}</span>
+          <button className="btn" onClick={() => send(`teams/${t.id}/join`)}>ขอเข้าทีม</button>
+        </div>
+      ))}
+
+      {requests.map((r) => {
+        const mine = r.userId === me.id;
+        const canAccept = r.kind === "invite" ? mine : !mine;
+        return (
+          <div key={r.id} className="side">
+            <p>{r.kind === "invite" ? `ชวน ${r.userName} เข้าทีม ${r.teamName}` : `${r.userName} ขอเข้าทีม ${r.teamName}`}</p>
+            <div className="row">
+              {canAccept && <button className="btn primary" onClick={() => send(`requests/${r.id}`, { accept: true })}>รับ</button>}
+              <button className="btn" onClick={() => send(`requests/${r.id}`, { accept: false })}>{canAccept ? "ปฏิเสธ" : "ยกเลิก"}</button>
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+</file>
+
+<file path="backend/internal/httpapi/accounts.go">
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"basyen/internal/domain/queue"
+	"basyen/internal/match"
+	"basyen/internal/team"
+)
+
+const cookieName = "session"
+
+type input struct {
+	Name   string `json:"name"`
+	On     bool   `json:"on"`
+	Accept    bool  `json:"accept"`
+	Successor int64  `json:"successor"`
+	Message   string `json:"message"`
+	Team      int64  `json:"team"`
+}
+
+// Sessions are kept in the database, so they survive restarts.
+type sessions struct {
+	teams  *team.Service
+	cache  sync.Map // token -> cached session
+	authed func(func(*http.Request, team.User, int64, input) error) http.HandlerFunc
+}
+
+func (s *sessions) user(r *http.Request) (team.User, bool) {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return team.User{}, false
+	}
+	if v, found := s.cache.Load(c.Value); found {
+		if hit := v.(cached); time.Now().Before(hit.until) {
+			return hit.user, true
+		}
+	}
+	u, ok, err := s.teams.SessionUser(r.Context(), c.Value)
+	if err != nil {
+		log.Print("session: ", err)
+	}
+	if ok {
+		s.cache.Store(c.Value, cached{u, time.Now().Add(time.Minute)})
+	}
+	return u, ok
+}
+
+type cached struct {
+	user  team.User
+	until time.Time
+}
+
+// start creates a session and sets its cookie.
+func (s *sessions) start(w http.ResponseWriter, r *http.Request, u team.User) error {
+	token, err := s.teams.CreateSession(r.Context(), u.ID)
+	if err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/",
+		MaxAge: int(team.SessionTTL.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	return nil
+}
+
+func reply(w http.ResponseWriter, err error) {
+	var rule team.Error
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.As(err, &rule), expected(err):
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		log.Print(err)
+		http.Error(w, "เกิดข้อผิดพลาด", http.StatusInternalServerError)
+	}
+}
+
+func expected(err error) bool {
+	for _, e := range []error{queue.ErrDuplicate, queue.ErrNotFound, queue.ErrNotReady,
+		match.ErrTooEarly, match.ErrBadVoter, match.ErrSave, match.ErrLocked, match.ErrBanned, match.ErrSelf, match.ErrNotPlaying, queue.ErrNoNext} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+func read(w http.ResponseWriter, r *http.Request) (in input, ok bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return in, false
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if len(in.Name) > 100 {
+		http.Error(w, "ชื่อยาวเกินไป", http.StatusBadRequest)
+		return in, false
+	}
+	return in, true
+}
+
+func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogin bool) *sessions {
+	s := &sessions{teams: teams}
+
+	// authed runs do for a logged-in user. id is the {id} path value, or 0.
+	authed := func(do func(r *http.Request, me team.User, id int64, in input) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			me, ok := s.user(r)
+			if !ok {
+				http.Error(w, "กรุณา login", http.StatusUnauthorized)
+				return
+			}
+			in, ok := read(w, r)
+			if !ok {
+				return
+			}
+			id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+			err := do(r, me, id, in)
+			// Only roster changes can affect which teams are ready.
+			roster := !strings.HasPrefix(r.URL.Path, "/api/admin/") && (strings.HasPrefix(r.URL.Path, "/api/teams") ||
+				strings.HasPrefix(r.URL.Path, "/api/members/") || strings.HasPrefix(r.URL.Path, "/api/requests/"))
+			if err == nil && roster {
+				err = m.Refresh(func() (map[string]int, error) {
+					counts, _, err := teams.All(r.Context())
+					return counts, err
+				})
+			}
+			reply(w, err)
+		}
+	}
+
+	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
+		if !devLogin {
+			http.NotFound(w, r)
+			return
+		}
+		in, ok := read(w, r)
+		if !ok {
+			return
+		}
+		if in.Name == "" {
+			http.Error(w, "กรอกชื่อ", http.StatusBadRequest)
+			return
+		}
+		u, err := teams.Login(r.Context(), in.Name)
+		if err != nil {
+			reply(w, err)
+			return
+		}
+		if err := s.start(w, r, u); err != nil {
+			reply(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie(cookieName); err == nil {
+			s.cache.Delete(c.Value)
+			if err := teams.DeleteSession(r.Context(), c.Value); err != nil {
+				reply(w, err)
+				return
+			}
+		}
+		http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", MaxAge: -1})
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
+		me, ok := s.user(r)
+		if !ok {
+			http.Error(w, "กรุณา login", http.StatusUnauthorized)
+			return
+		}
+		o, err := teams.Overview(r.Context(), me)
+		if err == nil {
+			o.Admin, err = teams.IsAdmin(r.Context(), me.ID)
+		}
+		if err != nil {
+			reply(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(o)
+	})
+
+	mux.HandleFunc("POST /api/teams", authed(func(r *http.Request, me team.User, _ int64, in input) error {
+		if in.Name == "" {
+			return team.Error("กรอกชื่อทีม")
+		}
+		return teams.Create(r.Context(), me.ID, in.Name)
+	}))
+	mux.HandleFunc("POST /api/teams/recruiting", authed(func(r *http.Request, me team.User, _ int64, in input) error {
+		return teams.SetRecruiting(r.Context(), me.ID, in.On)
+	}))
+	mux.HandleFunc("POST /api/teams/invite", authed(func(r *http.Request, me team.User, _ int64, in input) error {
+		return teams.Invite(r.Context(), me.ID, in.Name)
+	}))
+	mux.HandleFunc("POST /api/teams/{id}/join", authed(func(r *http.Request, me team.User, id int64, _ input) error {
+		return teams.Ask(r.Context(), me.ID, id)
+	}))
+	mux.HandleFunc("POST /api/requests/{id}", authed(func(r *http.Request, me team.User, id int64, in input) error {
+		return teams.Answer(r.Context(), me.ID, id, in.Accept)
+	}))
+	mux.HandleFunc("DELETE /api/members/{id}", authed(func(r *http.Request, me team.User, id int64, in input) error {
+		key := strconv.FormatInt(in.Team, 10)
+		loan, err := teams.IsLoan(r.Context(), in.Team, id)
+		if err != nil {
+			return err
+		}
+		// A borrowed player may be removed while the team is still waiting to check in.
+		if loan && !slices.Contains(m.State().CheckedIn, key) {
+			return teams.Remove(r.Context(), me.ID, in.Team, id, 0)
+		}
+		return m.Locked(key, func() error {
+			return teams.Remove(r.Context(), me.ID, in.Team, id, in.Successor)
+		})
+	}))
+	s.authed = authed
+	lineLogin(mux, s, teams)
+	return s
+}
+</file>
+
+<file path="backend/internal/httpapi/router.go">
+// Package httpapi exposes the service over HTTP.
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+
+	"basyen/internal/match"
+	"basyen/internal/team"
+)
+
+func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
+	mux := http.NewServeMux()
+	events := newHub()
+	mux.HandleFunc("GET /api/events", events.serve)
+	s := accounts(mux, teams, m, devLogin)
+
+	mux.HandleFunc("GET /api/court", func(w http.ResponseWriter, r *http.Request) {
+		sizes, names, err := teams.All(r.Context())
+		if err != nil {
+			reply(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			match.State
+			Names map[string]string `json:"names"`
+			Sizes map[string]int    `json:"sizes"`
+		}{m.State(), names, sizes})
+	})
+
+	// play runs do with the user's team ids and the team id sent by the client.
+	play := func(do func(ctx context.Context, mine []string, target string) error) http.HandlerFunc {
+		return s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+			ids, _, err := teams.Memberships(r.Context(), me.ID)
+			if err != nil {
+				return err
+			}
+			mine := []string{}
+			for _, id := range ids {
+				mine = append(mine, strconv.FormatInt(id, 10))
+			}
+			return do(r.Context(), mine, in.Name)
+		})
+	}
+	// voter picks one team per person, so nobody can vote twice through two teams.
+	voter := func(mine, exclude []string) (string, error) {
+		for _, id := range exclude {
+			if slices.Contains(mine, id) {
+				return "", team.Error("คุณอยู่ในทีมนี้ ต้องให้คนอื่นกด")
+			}
+		}
+		st := m.State()
+		all := slices.Concat(st.Court, st.New, st.Old, []string{st.Champ})
+		for _, id := range mine {
+			if slices.Contains(all, id) {
+				return id, nil
+			}
+		}
+		return "", team.Error("ทีมของคุณยังไม่ได้อยู่ในคิว")
+	}
+	member := func(mine []string, target string) error {
+		if !slices.Contains(mine, target) {
+			return team.Error("ไม่ใช่ทีมของคุณ")
+		}
+		return nil
+	}
+	mux.HandleFunc("POST /api/arrive", play(func(ctx context.Context, mine []string, target string) error {
+		if err := member(mine, target); err != nil {
+			return err
+		}
+		st := m.State()
+		var opponent int64 // only counts once the other side has shown up
+		for _, id := range st.Court {
+			if id != target && (st.Arrived[id] || slices.Contains(st.CheckedIn, id)) {
+				opponent, _ = strconv.ParseInt(id, 10, 64)
+			}
+		}
+		own, _ := strconv.ParseInt(target, 10, 64)
+		n, err := teams.Available(ctx, own, opponent)
+		if err != nil {
+			return err
+		}
+		if n < team.MaxSize {
+			return team.Error("ต้องมีผู้เล่นครบ 3 คน ที่ไม่ซ้ำกับทีมคู่แข่ง")
+		}
+		return m.CheckIn(target)
+	}))
+	mux.HandleFunc("POST /api/lost", play(func(_ context.Context, mine []string, target string) error {
+		if err := member(mine, target); err != nil {
+			return err
+		}
+		return m.Finish(target)
+	}))
+	mux.HandleFunc("POST /api/skip", play(func(_ context.Context, mine []string, target string) error {
+		by, err := voter(mine, []string{target})
+		if err != nil {
+			return err
+		}
+		return m.VoteSkip(target, by)
+	}))
+	mux.HandleFunc("POST /api/result-vote", play(func(_ context.Context, mine []string, target string) error {
+		by, err := voter(mine, m.State().Court)
+		if err != nil {
+			return err
+		}
+		return m.VoteResult(target, by)
+	}))
+	admin(mux, s, teams, m)
+	m.EndLoans = teams.EndLoans
+	turn := func(do func(id, other string) error) http.HandlerFunc {
+		return s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+			id, err := eligible(r.Context(), teams, me.ID)
+			if err != nil {
+				return err
+			}
+			return do(id, in.Name)
+		})
+	}
+	mux.HandleFunc("POST /api/defer", turn(func(id, _ string) error { return m.Defer(id) }))
+	mux.HandleFunc("POST /api/swap", turn(m.Swap))
+	mux.HandleFunc("POST /api/borrow", s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+		st, key := m.State(), strconv.FormatInt(in.Team, 10)
+		if !slices.Contains(st.Court, key) || slices.Contains(st.CheckedIn, key) {
+			return team.Error("ยืมตัวได้เฉพาะทีมที่ถูกเรียกและยังไม่ check-in")
+		}
+		return teams.Borrow(r.Context(), me.ID, in.Team)
+	}))
+	feedback(mux, s, teams)
+	mux.HandleFunc("POST /api/queue", s.authed(func(r *http.Request, me team.User, _ int64, _ input) error {
+		return m.Enter(func() (string, error) { return eligible(r.Context(), teams, me.ID) })
+	}))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := m.Tick(teams.Reset); err != nil {
+			reply(w, err)
+			return
+		}
+		if r.Method == http.MethodGet {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		rec := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		mux.ServeHTTP(rec, r)
+		if rec.status < 400 {
+			events.notify()
+		}
+	})
+}
+
+func eligible(ctx context.Context, teams *team.Service, user int64) (string, error) {
+	_, captainOf, err := teams.Memberships(ctx, user)
+	if err != nil {
+		return "", err
+	}
+	if captainOf == 0 {
+		return "", team.Error("เฉพาะหัวหน้าทีม")
+	}
+	return strconv.FormatInt(captainOf, 10), nil
+}
+</file>
+
+<file path="frontend/src/App.tsx">
+import { useEffect, useState } from "react";
+import TeamPanel from "./Team";
+import Admin from "./Admin";
+import Feedback from "./Feedback";
+import QueueActions from "./QueueActions";
+import { useLive } from "./live";
+import { request } from "./ui";
+
+type State = { court: string[]; newQueue: string[]; oldQueue: string[]; champ: string; checkedIn: string[];
+  arrived: Record<string, boolean>; secondsLeft: Record<string, number>; votes: Record<string, number>;
+  votesNeeded: number; names: Record<string, string>; banned: Record<string, boolean>;
+  resultVotes: Record<string, number>; resultVotesNeeded: number; sizes: Record<string, number> };
+type Me = { me: { id: number }; admin: boolean; teams: { id: number; captainId: number; members: unknown[] }[] };
+
+export default function App() {
+  const [view, setView] = useState<State>();
+  const [me, setMe] = useState<Me | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [loadedAt, setLoadedAt] = useState(Date.now());
+  const [now, setNow] = useState(Date.now());
+
+  // The countdown runs in the browser between server events.
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, []);
+
+  async function load() {
+    try {
+      const [court, user] = await Promise.all([fetch("/api/court"), fetch("/api/me")]);
+      if (court.ok) {
+        setView(await court.json());
+        setLoadedAt(Date.now());
+      }
+      setOffline(!court.ok);
+      setMe(user.ok ? await user.json() : null);
+    } catch {
+      setOffline(true);
+    }
+  }
+
+  useLive(load);
+
+  async function send(path: string, name = "") {
+    await request(path, path === "borrow" ? { team: Number(name) } : { name });
+    await load();
+  }
+
+  const left = (id: string) =>
+    Math.max(0, (view?.secondsLeft[id] ?? 0) - Math.max(0, Math.floor((now - loadedAt) / 1000)));
+  const myTeams = me?.teams ?? [];
+  const ids = myTeams.map((t) => String(t.id));
+  const isMine = (id: string) => ids.includes(id);
+  const size = (id: string) => myTeams.find((t) => String(t.id) === id)?.members.length ?? 0;
+  const name = (id: string) => view?.names[id] ?? id;
+  const court = view?.court ?? [];
+  const registered = view ? [...view.court, ...view.newQueue, ...view.oldQueue, view.champ] : [];
+  const playing = court.length === 2 && view?.checkedIn.length === 2;
+
+  const waiting = [["คิวทีมใหม่", view?.newQueue ?? []], ["คิวทีมเก่า", view?.oldQueue ?? []]] as const;
+  const spots = waiting.flatMap(([title, list]) =>
+    list.map((id, i) => isMine(id) ? `${name(id)}: ${title} ลำดับที่ ${i + 1}` : "").filter(Boolean));
+  const inQueue = ids.some((id) => registered.includes(id));
+  const canQueue = myTeams.find((t) => t.captainId === me?.me.id && !registered.includes(String(t.id)));
+
+  const captainId = myTeams.find((t) => t.captainId === me?.me.id)?.id;
+  const captainKey = captainId ? String(captainId) : "";
+  const myQueue = waiting.map(([, list]) => list).find((list) => list.includes(captainKey)) ?? [];
+  const behind = captainKey ? myQueue.slice(myQueue.indexOf(captainKey) + 1) : [];
+  // Sound and vibration when one of my teams is called.
+  const called = court.filter((id) => isMine(id) && !view?.checkedIn.includes(id)).join();
+  useEffect(() => {
+    if (!called) return;
+    navigator.vibrate?.([300, 150, 300]);
+    try {
+      const audio = new AudioContext();
+      const tone = audio.createOscillator();
+      tone.connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 0.6);
+      tone.onended = () => audio.close();
+    } catch {
+      // The browser may block sound until the page has been tapped.
+    }
+  }, [called]);
+
+  return (
+    <main>
+      <h1>🏀 Basyen Queue</h1>
+      {offline && (
+        <div className="card" role="alert">
+          เชื่อมต่อ server ไม่ได้ <button className="btn" onClick={load}>ลองใหม่</button>
+        </div>
+      )}
+      {!view ? (
+        <div className="card skeleton muted">กำลังโหลด…</div>
+      ) : (
+        <section className="card" aria-labelledby="court-title">
+          <h2 id="court-title">ในสนาม</h2>
+          {court.length === 0 && <p className="muted">สนามว่าง รอครบ 2 ทีม</p>}
+          <div className="court">
+            {court.map((id) => {
+              const checked = view.checkedIn.includes(id);
+              const own = isMine(id);
+              const other = !own && inQueue;
+              return (
+                <div key={id} className={own ? "side mine" : "side"}>
+                  <p className="team">{name(id)}</p>
+                  {checked ? <p className="ok">✓ พร้อมเล่น</p>
+                    : <p className="muted timer">{left(id) > 0 ? `รอ check-in ${left(id)} วินาที` : "หมดเวลา check-in"}</p>}
+                  {own && !checked && size(id) < 3 && <p className="muted">คนไม่ครบ 3 ยัง check-in ไม่ได้</p>}
+                  {own && !checked && (
+                    <button className="btn primary" disabled={size(id) < 3} onClick={() => send("arrive", id)}>Check-in</button>
+                  )}
+                  {id === captainKey && !checked && (
+                    <button className="btn" onClick={() => window.confirm("ให้ทีมถัดไปเล่นก่อน?") && send("defer")}>สละสิทธิ์</button>
+                  )}
+                  {me && !own && !checked && (view.sizes[id] ?? 0) < 3 && (
+                    <button className="btn" onClick={() => window.confirm(`ถูกยืมตัวไปทีม ${name(id)}?`) && send("borrow", id)}>
+                      ฉันถูกยืมเข้าทีมนี้
+                    </button>
+                  )}
+                  {other && !checked && left(id) === 0 && (
+                    <button className="btn danger" onClick={() => send("skip", id)}>
+                      ข้ามทีมนี้
+                    </button>
+                  )}
+                  {playing && !court.some(isMine) && inQueue && (
+                    <button className="btn" onClick={() => send("result-vote", id)}>
+                      โหวตว่าทีมนี้แพ้ ({view.resultVotes[id] ?? 0}/{view.resultVotesNeeded})
+                    </button>
+                  )}
+                  {own && playing && (
+                    <button className="btn primary" onClick={() => window.confirm("ยืนยันว่าทีมเราแพ้?") && send("lost", id)}>เราแพ้</button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {canQueue && <button className="btn primary" onClick={() => send("queue")}>เข้าคิว</button>}
+      {spots.map((s) => <p key={s} className="card mine">{s}</p>)}
+      <QueueActions behind={behind} name={name} send={send} />
+
+      {view && (
+        <section className="card">
+          {view.champ && <p>👑 แชมป์พัก: <strong>{name(view.champ)}</strong></p>}
+          {waiting.map(([title, ids]) => (
+            <div key={title}>
+              <h2>{title} ({ids.length})</h2>
+              {ids.length === 0 ? <p className="muted">ยังไม่มีทีมรอ</p> : (
+                <ol>{ids.map((id) => <li key={id}>{name(id)}{isMine(id) && " (ทีมคุณ)"}</li>)}</ol>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
+      <TeamPanel />
+      {me && <Feedback />}
+      {view && me?.admin && (
+        <Admin court={court} queued={[...view.newQueue, ...view.oldQueue]}
+          banned={Object.keys(view.banned)} name={name} send={send} />
+      )}
+    </main>
+  );
+}
+</file>
+
+</files>

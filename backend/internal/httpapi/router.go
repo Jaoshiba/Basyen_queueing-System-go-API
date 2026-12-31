@@ -159,5 +159,5 @@ func eligible(ctx context.Context, teams *team.Service, user int64) (string, err
 	if captainOf == 0 {
 		return "", team.Error("เฉพาะหัวหน้าทีม")
 	}
-	return strconv.FormatInt(captainOf, 10), nil
+	return strconv.FormatInt(captainOf, 10), teams.Touch(ctx, captainOf)
 }

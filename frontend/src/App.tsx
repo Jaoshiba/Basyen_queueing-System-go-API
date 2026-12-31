@@ -10,7 +10,7 @@ type State = { court: string[]; newQueue: string[]; oldQueue: string[]; champ: s
   arrived: Record<string, boolean>; secondsLeft: Record<string, number>; votes: Record<string, number>;
   votesNeeded: number; names: Record<string, string>; banned: Record<string, boolean>;
   resultVotes: Record<string, number>; resultVotesNeeded: number; sizes: Record<string, number> };
-type Me = { me: { id: number }; admin: boolean; teams: { id: number; captainId: number; members: unknown[] }[] };
+type Me = { me: { id: number }; admin: boolean; teams: { id: number; captainId: number; members: unknown[]; guest: boolean }[] };
 
 export default function App() {
   const [view, setView] = useState<State>();
@@ -51,7 +51,7 @@ export default function App() {
   const myTeams = me?.teams ?? [];
   const ids = myTeams.map((t) => String(t.id));
   const isMine = (id: string) => ids.includes(id);
-  const size = (id: string) => myTeams.find((t) => String(t.id) === id)?.members.length ?? 0;
+  const size = (id: string) => view?.sizes[id] ?? 0;
   const name = (id: string) => view?.names[id] ?? id;
   const court = view?.court ?? [];
   const registered = view ? [...view.court, ...view.newQueue, ...view.oldQueue, view.champ] : [];
