@@ -118,6 +118,13 @@ func addMember(tx *sql.Tx, team, user int64) error {
 	if _, err := tx.Exec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, team, user); err != nil {
 		return err
 	}
+	if n+1 >= MaxSize { // now full: stop recruiting and drop pending requests
+		if _, err := tx.Exec(`UPDATE teams SET recruiting = false WHERE id = $1`, team); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM join_requests WHERE team_id = $1`, team)
+		return err
+	}
 	_, err = tx.Exec(`DELETE FROM join_requests WHERE user_id = $1 AND team_id = $2`, user, team)
 	return err
 }
@@ -183,7 +190,8 @@ func (s *Service) Ask(ctx context.Context, user, team int64) error {
 		} else if in {
 			return errInTeam
 		}
-		found, err := id(tx, `SELECT id FROM teams WHERE id = $1 AND recruiting`, team)
+		found, err := id(tx, `SELECT id FROM teams WHERE id = $1 AND recruiting
+			AND (SELECT count(*) FROM team_members WHERE team_id = $1) < 3`, team)
 		if err != nil {
 			return err
 		}

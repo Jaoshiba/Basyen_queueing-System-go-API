@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"basyen/internal/domain/queue"
 	"basyen/internal/match"
@@ -27,6 +29,7 @@ type input struct {
 // Sessions are kept in the database, so they survive restarts.
 type sessions struct {
 	teams  *team.Service
+	cache  sync.Map // token -> cached session
 	authed func(func(*http.Request, team.User, int64, input) error) http.HandlerFunc
 }
 
@@ -35,11 +38,24 @@ func (s *sessions) user(r *http.Request) (team.User, bool) {
 	if err != nil {
 		return team.User{}, false
 	}
+	if v, found := s.cache.Load(c.Value); found {
+		if hit := v.(cached); time.Now().Before(hit.until) {
+			return hit.user, true
+		}
+	}
 	u, ok, err := s.teams.SessionUser(r.Context(), c.Value)
 	if err != nil {
 		log.Print("session: ", err)
 	}
+	if ok {
+		s.cache.Store(c.Value, cached{u, time.Now().Add(time.Minute)})
+	}
 	return u, ok
+}
+
+type cached struct {
+	user  team.User
+	until time.Time
 }
 
 // start creates a session and sets its cookie.
@@ -107,7 +123,10 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 			}
 			id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 			err := do(r, me, id, in)
-			if err == nil {
+			// Only roster changes can affect which teams are ready.
+			roster := !strings.HasPrefix(r.URL.Path, "/api/admin/") && (strings.HasPrefix(r.URL.Path, "/api/teams") ||
+				strings.HasPrefix(r.URL.Path, "/api/members/") || strings.HasPrefix(r.URL.Path, "/api/requests/"))
+			if err == nil && roster {
 				err = m.Refresh(func() (map[string]int, error) {
 					counts, _, err := teams.All(r.Context())
 					return counts, err
@@ -144,6 +163,7 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 
 	mux.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie(cookieName); err == nil {
+			s.cache.Delete(c.Value)
 			if err := teams.DeleteSession(r.Context(), c.Value); err != nil {
 				reply(w, err)
 				return

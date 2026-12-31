@@ -13,6 +13,9 @@ var (
 	ErrNotReady  = errors.New("both teams must be checked in")
 )
 
+// With fewer teams the winner simply stays on.
+const minTeamsForChampion = 5
+
 type Team struct {
 	ID        string
 	Ready     bool // has 3 players
@@ -109,7 +112,7 @@ func (e *Engine) Finish(loserID string) error {
 	loser.CheckedIn = false
 	e.Court[i] = nil
 	winner.Streak++
-	if winner.Streak >= 2 {
+	if winner.Streak >= 2 && len(e.teams) >= minTeamsForChampion {
 		winner.Streak, winner.CheckedIn = 0, false
 		e.Court[1-i] = nil
 		if e.Champ != nil { // previous champion was never ready

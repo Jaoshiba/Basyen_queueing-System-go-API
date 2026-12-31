@@ -85,18 +85,14 @@ export default function App() {
                 <div key={id} className={own ? "side mine" : "side"}>
                   <p className="team">{name(id)}</p>
                   {checked ? <p className="ok">✓ พร้อมเล่น</p>
-                    : view.arrived[id] ? <p className="muted">รอทีมอื่นยืนยัน</p>
                     : <p className="muted timer">{left(id) > 0 ? `รอ check-in ${left(id)} วินาที` : "หมดเวลา check-in"}</p>}
                   {own && !checked && size(id) < 3 && <p className="muted">คนไม่ครบ 3 ยัง check-in ไม่ได้</p>}
-                  {own && !checked && !view.arrived[id] && (
-                    <button className="btn primary" disabled={size(id) < 3} onClick={() => send("arrive", id)}>เรามาถึงแล้ว</button>
-                  )}
-                  {other && !checked && view.arrived[id] && (
-                    <button className="btn primary" onClick={() => send("confirm", id)}>ยืนยันว่ามาแล้ว</button>
+                  {own && !checked && (
+                    <button className="btn primary" disabled={size(id) < 3} onClick={() => send("arrive", id)}>Check-in</button>
                   )}
                   {other && !checked && left(id) === 0 && (
                     <button className="btn danger" onClick={() => send("skip", id)}>
-                      โหวตข้าม ({view.votes[id]}/{view.votesNeeded})
+                      ข้ามทีมนี้
                     </button>
                   )}
                   {playing && !court.some(isMine) && inQueue && (

@@ -86,20 +86,13 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 		if n < team.MaxSize {
 			return team.Error("ต้องมีผู้เล่นครบ 3 คน ที่ไม่ซ้ำกับทีมคู่แข่ง")
 		}
-		return m.Arrive(target)
+		return m.CheckIn(target)
 	}))
 	mux.HandleFunc("POST /api/lost", play(func(_ context.Context, mine []string, target string) error {
 		if err := member(mine, target); err != nil {
 			return err
 		}
 		return m.Finish(target)
-	}))
-	mux.HandleFunc("POST /api/confirm", play(func(_ context.Context, mine []string, target string) error {
-		by, err := voter(mine, []string{target})
-		if err != nil {
-			return err
-		}
-		return m.Confirm(target, by)
 	}))
 	mux.HandleFunc("POST /api/skip", play(func(_ context.Context, mine []string, target string) error {
 		by, err := voter(mine, []string{target})

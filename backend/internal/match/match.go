@@ -14,7 +14,10 @@ import (
 	"basyen/internal/domain/queue"
 )
 
-const CheckInWindow = 60 * time.Second
+const (
+	CheckInWindow = 30 * time.Second
+	skipVotes     = 1
+)
 
 var (
 	ErrTooEarly = errors.New("check-in time is not over yet")
@@ -79,7 +82,7 @@ func (s *Service) VoteSkip(target, voter string) error {
 			s.votes[target] = map[string]bool{}
 		}
 		s.votes[target][voter] = true
-		if len(s.votes[target]) < queue.VotesNeeded(s.engine.Teams()-1) {
+		if len(s.votes[target]) < skipVotes {
 			return nil
 		}
 		// Clear first, so a team that is called again gets a new timer.
@@ -161,7 +164,7 @@ func (s *Service) State() State {
 		Votes:       map[string]int{},
 		Arrived:     maps.Clone(s.arrived),
 		Banned:      maps.Clone(s.banned),
-		VotesNeeded: queue.VotesNeeded(s.engine.Teams() - 1),
+		VotesNeeded: skipVotes,
 	}
 	st.ResultVotes = map[string]int{}
 	for _, loser := range s.results {
