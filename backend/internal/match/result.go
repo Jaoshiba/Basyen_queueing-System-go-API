@@ -34,7 +34,7 @@ func (s *Service) VoteResult(loser, voter string) error {
 			return nil
 		}
 		clear(s.results)
-		return s.engine.Finish(loser)
+		return s.finish(loser)
 	})
 }
 
@@ -51,7 +51,7 @@ func (s *Service) AdminFinish(loser string) error {
 			}
 		}
 		clear(s.results)
-		return s.engine.Finish(loser)
+		return s.finish(loser)
 	})
 }
 

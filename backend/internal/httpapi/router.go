@@ -19,7 +19,7 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 	s := accounts(mux, teams, m, devLogin)
 
 	mux.HandleFunc("GET /api/court", func(w http.ResponseWriter, r *http.Request) {
-		_, names, err := teams.All(r.Context())
+		sizes, names, err := teams.All(r.Context())
 		if err != nil {
 			reply(w, err)
 			return
@@ -28,7 +28,8 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 		json.NewEncoder(w).Encode(struct {
 			match.State
 			Names map[string]string `json:"names"`
-		}{m.State(), names})
+			Sizes map[string]int    `json:"sizes"`
+		}{m.State(), names, sizes})
 	})
 
 	// play runs do with the user's team ids and the team id sent by the client.
@@ -109,6 +110,25 @@ func New(m *match.Service, teams *team.Service, devLogin bool) http.Handler {
 		return m.VoteResult(target, by)
 	}))
 	admin(mux, s, teams, m)
+	m.EndLoans = teams.EndLoans
+	turn := func(do func(id, other string) error) http.HandlerFunc {
+		return s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+			id, err := eligible(r.Context(), teams, me.ID)
+			if err != nil {
+				return err
+			}
+			return do(id, in.Name)
+		})
+	}
+	mux.HandleFunc("POST /api/defer", turn(func(id, _ string) error { return m.Defer(id) }))
+	mux.HandleFunc("POST /api/swap", turn(m.Swap))
+	mux.HandleFunc("POST /api/borrow", s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
+		st, key := m.State(), strconv.FormatInt(in.Team, 10)
+		if !slices.Contains(st.Court, key) || slices.Contains(st.CheckedIn, key) {
+			return team.Error("ยืมตัวได้เฉพาะทีมที่ถูกเรียกและยังไม่ check-in")
+		}
+		return teams.Borrow(r.Context(), me.ID, in.Team)
+	}))
 	feedback(mux, s, teams)
 	mux.HandleFunc("POST /api/queue", s.authed(func(r *http.Request, me team.User, _ int64, _ input) error {
 		return m.Enter(func() (string, error) { return eligible(r.Context(), teams, me.ID) })

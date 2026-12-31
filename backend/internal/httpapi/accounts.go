@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,7 +85,7 @@ func reply(w http.ResponseWriter, err error) {
 
 func expected(err error) bool {
 	for _, e := range []error{queue.ErrDuplicate, queue.ErrNotFound, queue.ErrNotReady,
-		match.ErrTooEarly, match.ErrBadVoter, match.ErrSave, match.ErrLocked, match.ErrBanned, match.ErrSelf, match.ErrNotPlaying} {
+		match.ErrTooEarly, match.ErrBadVoter, match.ErrSave, match.ErrLocked, match.ErrBanned, match.ErrSelf, match.ErrNotPlaying, queue.ErrNoNext} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -210,7 +211,16 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 		return teams.Answer(r.Context(), me.ID, id, in.Accept)
 	}))
 	mux.HandleFunc("DELETE /api/members/{id}", authed(func(r *http.Request, me team.User, id int64, in input) error {
-		return m.Locked(strconv.FormatInt(in.Team, 10), func() error {
+		key := strconv.FormatInt(in.Team, 10)
+		loan, err := teams.IsLoan(r.Context(), in.Team, id)
+		if err != nil {
+			return err
+		}
+		// A borrowed player may be removed while the team is still waiting to check in.
+		if loan && !slices.Contains(m.State().CheckedIn, key) {
+			return teams.Remove(r.Context(), me.ID, in.Team, id, 0)
+		}
+		return m.Locked(key, func() error {
 			return teams.Remove(r.Context(), me.ID, in.Team, id, in.Successor)
 		})
 	}))

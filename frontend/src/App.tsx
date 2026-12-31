@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import TeamPanel from "./Team";
 import Admin from "./Admin";
 import Feedback from "./Feedback";
+import QueueActions from "./QueueActions";
 import { useLive } from "./live";
 import { request } from "./ui";
 
 type State = { court: string[]; newQueue: string[]; oldQueue: string[]; champ: string; checkedIn: string[];
   arrived: Record<string, boolean>; secondsLeft: Record<string, number>; votes: Record<string, number>;
   votesNeeded: number; names: Record<string, string>; banned: Record<string, boolean>;
-  resultVotes: Record<string, number>; resultVotesNeeded: number };
+  resultVotes: Record<string, number>; resultVotesNeeded: number; sizes: Record<string, number> };
 type Me = { me: { id: number }; admin: boolean; teams: { id: number; captainId: number; members: unknown[] }[] };
 
 export default function App() {
@@ -41,7 +42,7 @@ export default function App() {
   useLive(load);
 
   async function send(path: string, name = "") {
-    await request(path, { name });
+    await request(path, path === "borrow" ? { team: Number(name) } : { name });
     await load();
   }
 
@@ -61,6 +62,27 @@ export default function App() {
     list.map((id, i) => isMine(id) ? `${name(id)}: ${title} ลำดับที่ ${i + 1}` : "").filter(Boolean));
   const inQueue = ids.some((id) => registered.includes(id));
   const canQueue = myTeams.find((t) => t.captainId === me?.me.id && !registered.includes(String(t.id)));
+
+  const captainId = myTeams.find((t) => t.captainId === me?.me.id)?.id;
+  const captainKey = captainId ? String(captainId) : "";
+  const myQueue = waiting.map(([, list]) => list).find((list) => list.includes(captainKey)) ?? [];
+  const behind = captainKey ? myQueue.slice(myQueue.indexOf(captainKey) + 1) : [];
+  // Sound and vibration when one of my teams is called.
+  const called = court.filter((id) => isMine(id) && !view?.checkedIn.includes(id)).join();
+  useEffect(() => {
+    if (!called) return;
+    navigator.vibrate?.([300, 150, 300]);
+    try {
+      const audio = new AudioContext();
+      const tone = audio.createOscillator();
+      tone.connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 0.6);
+      tone.onended = () => audio.close();
+    } catch {
+      // The browser may block sound until the page has been tapped.
+    }
+  }, [called]);
 
   return (
     <main>
@@ -90,6 +112,14 @@ export default function App() {
                   {own && !checked && (
                     <button className="btn primary" disabled={size(id) < 3} onClick={() => send("arrive", id)}>Check-in</button>
                   )}
+                  {id === captainKey && !checked && (
+                    <button className="btn" onClick={() => window.confirm("ให้ทีมถัดไปเล่นก่อน?") && send("defer")}>สละสิทธิ์</button>
+                  )}
+                  {me && !own && !checked && (view.sizes[id] ?? 0) < 3 && (
+                    <button className="btn" onClick={() => window.confirm(`ถูกยืมตัวไปทีม ${name(id)}?`) && send("borrow", id)}>
+                      ฉันถูกยืมเข้าทีมนี้
+                    </button>
+                  )}
                   {other && !checked && left(id) === 0 && (
                     <button className="btn danger" onClick={() => send("skip", id)}>
                       ข้ามทีมนี้
@@ -112,6 +142,7 @@ export default function App() {
 
       {canQueue && <button className="btn primary" onClick={() => send("queue")}>เข้าคิว</button>}
       {spots.map((s) => <p key={s} className="card mine">{s}</p>)}
+      <QueueActions behind={behind} name={name} send={send} />
 
       {view && (
         <section className="card">

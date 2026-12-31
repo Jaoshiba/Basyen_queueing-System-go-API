@@ -37,6 +37,9 @@ type State struct {
 }
 
 type Service struct {
+	// EndLoans removes borrowed players and returns the teams affected.
+	EndLoans func([]string) []string
+
 	mu       sync.Mutex
 	engine   *queue.Engine
 	store    Store // nil keeps state in memory only
@@ -63,7 +66,7 @@ func New() *Service {
 
 func (s *Service) Join(id string) error    { return s.do(func() error { return s.engine.Join(id) }) }
 func (s *Service) CheckIn(id string) error { return s.do(func() error { return s.engine.CheckIn(id) }) }
-func (s *Service) Finish(id string) error  { return s.do(func() error { return s.engine.Finish(id) }) }
+func (s *Service) Finish(id string) error  { return s.do(func() error { return s.finish(id) }) }
 
 // VoteSkip records one vote per team and skips the target once there are enough.
 func (s *Service) VoteSkip(target, voter string) error {
@@ -92,9 +95,7 @@ func (s *Service) VoteSkip(target, voter string) error {
 			return err
 		}
 		delete(s.arrived, target)
-		if !s.engine.Has(target) {
-			s.banned[target] = true
-		}
+		s.endLoans([]string{target})
 		return nil
 	})
 }

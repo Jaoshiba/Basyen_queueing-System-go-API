@@ -14,6 +14,9 @@ const SessionTTL = 24 * time.Hour
 
 // EnsureSchema creates tables added after the first database was initialised.
 func (s *Service) EnsureSchema() error {
+	if _, err := s.db.Exec(`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS loan BOOLEAN NOT NULL DEFAULT false`); err != nil {
+		return err
+	}
 	// A player may now belong to several teams.
 	if _, err := s.db.Exec(`ALTER TABLE team_members DROP CONSTRAINT IF EXISTS team_members_user_id_key`); err != nil {
 		return err
