@@ -3,7 +3,7 @@ import { useLive } from "./live";
 import { request } from "./ui";
 
 type User = { id: number; name: string };
-type Team = { id: number; name: string; captainId: number; recruiting: boolean; members: User[] };
+type Team = { id: number; name: string; captainId: number; recruiting: boolean; members: User[]; guest: boolean };
 type Request = { id: number; userId: number; kind: "invite" | "request"; teamName: string; userName: string };
 type Overview = { me: User; teams: Team[]; requests: Request[]; open: Team[] };
 
@@ -61,7 +61,7 @@ export default function TeamPanel() {
         const next = successor[team.id] ?? 0;
         return (
           <div key={team.id} className="side">
-            <h2>ทีม {team.name} ({team.members.length}/3)</h2>
+            <h2>ทีม {team.name} ({team.members.length + (team.guest ? 1 : 0)}/3)</h2>
             {team.members.map((m) => (
               <div key={m.id} className="row between">
                 <span>{m.name} {m.id === team.captainId && "👑"}</span>
@@ -80,6 +80,13 @@ export default function TeamPanel() {
                   <option value={0}>- เลือก -</option>
                   {team.members.filter((m) => m.id !== me.id).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                 </select>
+              </label>
+            )}
+            {captain && team.members.length === 2 && (
+              <label className="row">
+                <input type="checkbox" style={{ flex: "none" }} checked={team.guest}
+                  onChange={(e) => send("teams/guest", { on: e.target.checked })} />
+                มีผู้เล่นหน้างานที่ไม่มีมือถือ 1 คน
               </label>
             )}
             {captain && team.members.length < 3 && (

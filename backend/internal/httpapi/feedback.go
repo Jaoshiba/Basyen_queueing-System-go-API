@@ -4,22 +4,20 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"basyen/internal/team"
 )
 
-const feedbacksPerDay = 80
+// Stay under the email provider's free daily quota.
+const emailsPerDay = 80
 
 func feedback(mux *http.ServeMux, s *sessions, teams *team.Service) {
-	webhookURL := strings.TrimSpace(os.Getenv("DISCORD_WEBHOOK_URL"))
+	key, to := os.Getenv("RESEND_API_KEY"), os.Getenv("FEEDBACK_TO")
 
 	mux.HandleFunc("POST /api/feedback", s.authed(func(r *http.Request, me team.User, _ int64, in input) error {
 		message := strings.TrimSpace(in.Message)
@@ -30,52 +28,40 @@ func feedback(mux *http.ServeMux, s *sessions, teams *team.Service) {
 		if err != nil {
 			return err
 		}
-		if webhookURL != "" && today <= feedbacksPerDay {
-			go sendDiscord(webhookURL, fmt.Sprintf("**Basyen feedback** จาก %s (#%d)\n%s", me.Name, me.ID, message))
+		if key != "" && to != "" && today <= emailsPerDay {
+			// Already saved, so a mail failure is only logged.
+			go sendEmail(key, to, fmt.Sprintf("จาก %s (#%d)\n\n%s", me.Name, me.ID, message))
 		}
 		return nil
 	}))
 }
 
-func sendDiscord(webhookURL, content string) {
+// sendEmail uses Resend's HTTPS API, since free hosts often block SMTP.
+func sendEmail(key, to, text string) {
 	body, err := json.Marshal(map[string]any{
-		"content": content,
+		"from":    "Basyen <onboarding@resend.dev>",
+		"to":      []string{to},
+		"subject": "Basyen feedback",
+		"text":    text,
 	})
 	if err != nil {
-		log.Print("feedback discord: ", err)
+		log.Print("feedback email: ", err)
 		return
 	}
-
-	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(body))
-		if err != nil {
-			log.Print("feedback discord: ", err)
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-
-		res, err := lineClient.Do(req)
-		if err != nil {
-			log.Print("feedback discord: ", err)
-			return
-		}
-		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		res.Body.Close()
-
-		if res.StatusCode >= 200 && res.StatusCode < 300 {
-			return
-		}
-		if res.StatusCode == http.StatusTooManyRequests && attempt == 0 {
-			wait := 2 * time.Second
-			if ra := res.Header.Get("Retry-After"); ra != "" {
-				if sec, err := strconv.ParseFloat(ra, 64); err == nil && sec > 0 && sec <= 15 {
-					wait = time.Duration(sec * float64(time.Second))
-				}
-			}
-			time.Sleep(wait)
-			continue
-		}
-		log.Printf("feedback discord: %s (%s)", res.Status, strings.TrimSpace(string(msg)))
+	req, err := http.NewRequest(http.MethodPost, "https://api.resend.com/emails", bytes.NewReader(body))
+	if err != nil {
+		log.Print("feedback email: ", err)
 		return
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := lineClient.Do(req) // shared client with a timeout
+	if err != nil {
+		log.Print("feedback email: ", err)
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		log.Print("feedback email: ", res.Status)
 	}
 }

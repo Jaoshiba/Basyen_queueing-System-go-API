@@ -30,11 +30,14 @@ func (s *Service) Borrow(ctx context.Context, user, team int64) error {
 			return errFull
 		}
 		_, err = tx.Exec(`INSERT INTO team_members (team_id, user_id, loan) VALUES ($1, $2, true)`, team, user)
+		if err == nil && n+1 >= MaxSize {
+			_, err = tx.Exec(`UPDATE teams SET guest = false WHERE id = $1`, team)
+		}
 		return err
 	})
 }
 
-// EndLoans removes borrowed players and returns the teams that lost one.
+// EndLoans removes borrowed players and guests and returns the teams that lost one.
 func (s *Service) EndLoans(ids []string) (changed []string) {
 	for _, key := range ids {
 		team, err := strconv.ParseInt(key, 10, 64)
@@ -46,7 +49,14 @@ func (s *Service) EndLoans(ids []string) (changed []string) {
 			log.Print("end loans: ", err)
 			continue
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		n, _ := res.RowsAffected()
+		res, err = s.db.Exec(`UPDATE teams SET guest = false WHERE id = $1 AND guest`, team)
+		if err != nil {
+			log.Print("end guest: ", err)
+			continue
+		}
+		g, _ := res.RowsAffected()
+		if n+g > 0 {
 			changed = append(changed, key)
 		}
 	}

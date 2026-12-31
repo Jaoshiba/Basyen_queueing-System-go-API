@@ -201,6 +201,16 @@ func accounts(mux *http.ServeMux, teams *team.Service, m *match.Service, devLogi
 	mux.HandleFunc("POST /api/teams/recruiting", authed(func(r *http.Request, me team.User, _ int64, in input) error {
 		return teams.SetRecruiting(r.Context(), me.ID, in.On)
 	}))
+	mux.HandleFunc("POST /api/teams/guest", authed(func(r *http.Request, me team.User, _ int64, in input) error {
+		_, captainOf, err := teams.Memberships(r.Context(), me.ID)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(m.State().CheckedIn, strconv.FormatInt(captainOf, 10)) {
+			return match.ErrLocked
+		}
+		return teams.SetGuest(r.Context(), me.ID, in.On)
+	}))
 	mux.HandleFunc("POST /api/teams/invite", authed(func(r *http.Request, me team.User, _ int64, in input) error {
 		return teams.Invite(r.Context(), me.ID, in.Name)
 	}))

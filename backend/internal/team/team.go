@@ -36,6 +36,7 @@ type Team struct {
 	CaptainID  int64  `json:"captainId"`
 	Recruiting bool   `json:"recruiting"`
 	Members    []User `json:"members"`
+	Guest      bool   `json:"guest"`
 }
 
 type Request struct {
@@ -119,6 +120,9 @@ func addMember(tx *sql.Tx, team, user int64) error {
 		return err
 	}
 	if n+1 >= MaxSize { // now full: stop recruiting and drop pending requests
+		if _, err := tx.Exec(`UPDATE teams SET guest = false WHERE id = $1`, team); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE teams SET recruiting = false WHERE id = $1`, team); err != nil {
 			return err
 		}
@@ -283,7 +287,7 @@ func (s *Service) Remove(ctx context.Context, actor, team, target, successor int
 func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
 	o := Overview{Me: me, Requests: []Request{}, Open: []Team{}, Teams: []*Team{}}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, t.name, t.captain_id, t.recruiting, u.id, u.name
+		SELECT t.id, t.name, t.captain_id, t.recruiting, t.guest, u.id, u.name
 		FROM teams t JOIN team_members m ON m.team_id = t.id JOIN users u ON u.id = m.user_id
 		WHERE t.id IN (SELECT team_id FROM team_members WHERE user_id = $1)
 		ORDER BY t.id, u.id`, me.ID)
@@ -294,7 +298,7 @@ func (s *Service) Overview(ctx context.Context, me User) (Overview, error) {
 	for rows.Next() {
 		var t Team
 		var u User
-		if err := rows.Scan(&t.ID, &t.Name, &t.CaptainID, &t.Recruiting, &u.ID, &u.Name); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.CaptainID, &t.Recruiting, &t.Guest, &u.ID, &u.Name); err != nil {
 			return o, err
 		}
 		if n := len(o.Teams); n == 0 || o.Teams[n-1].ID != t.ID {
@@ -369,7 +373,7 @@ func (s *Service) Memberships(ctx context.Context, user int64) (ids []int64, cap
 
 // Available counts members of team who are not also in the opposing team (0 if none).
 func (s *Service) Available(ctx context.Context, team, opponent int64) (n int, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM team_members WHERE team_id = $1
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) + (SELECT guest::int FROM teams WHERE id = $1) FROM team_members WHERE team_id = $1
 		AND user_id NOT IN (SELECT user_id FROM team_members WHERE team_id = $2)`, team, opponent).Scan(&n)
 	return n, err
 }
@@ -377,7 +381,7 @@ func (s *Service) Available(ctx context.Context, team, opponent int64) (n int, e
 // All returns member counts and names of every team, keyed by id.
 func (s *Service) All(ctx context.Context) (map[string]int, map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id::text, t.name, count(m.user_id) FROM teams t
+		SELECT t.id::text, t.name, count(m.user_id) + t.guest::int FROM teams t
 		LEFT JOIN team_members m ON m.team_id = t.id GROUP BY t.id`)
 	if err != nil {
 		return nil, nil, err
@@ -395,10 +399,47 @@ func (s *Service) All(ctx context.Context) (map[string]int, map[string]string, e
 	return counts, names, rows.Err()
 }
 
-// Reset deletes all teams. Users are kept.
+// Reset runs each new day. Teams and their members stay; one-game extras go.
+// Teams that have not queued for 30 days are removed.
 func (s *Service) Reset() error {
-	_, err := s.db.Exec(`DELETE FROM teams`)
+	for _, query := range []string{
+		`DELETE FROM team_members WHERE loan`,
+		`UPDATE teams SET guest = false`,
+		`DELETE FROM join_requests`,
+		`DELETE FROM teams WHERE last_queued < now() - interval '30 days'`,
+	} {
+		if _, err := s.db.Exec(query); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Touch records that a team is still in use.
+func (s *Service) Touch(ctx context.Context, team int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE teams SET last_queued = now() WHERE id = $1`, team)
 	return err
+}
+
+// SetGuest adds or removes the one on-site player without a phone.
+// A guest can only be the third player.
+func (s *Service) SetGuest(ctx context.Context, captain int64, on bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE teams SET guest = $1::boolean WHERE captain_id = $2
+		AND (NOT $1::boolean OR (SELECT count(*) FROM team_members WHERE team_id = teams.id) = 2)`, on, captain)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return Error("หัวหน้าเพิ่ม Guest ได้เมื่อทีมมีสมาชิกจริง 2 คน")
+	}
+	return nil
+}
+
+func (s *Service) HasGuest(ctx context.Context, team int64) (ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT guest FROM teams WHERE id = $1`, team).Scan(&ok)
+	return ok, err
 }
 
 // IsAdmin reads the role from the database on every call.
